@@ -1773,24 +1773,27 @@ def _show_preview(value):
 
 def _remember_name(key, action, scope):
     """Resolve a typed app name to the one to save. Names with a type prefix are already exact."""
-    require(action in (*cfg.SCHEMA["apps"], "skip", "forget"), "Unknown preference")
+    require(action in (*cfg.APP_GROUPS, "skip", "forget"), "Unknown preference")
     if key.startswith(("launcher:", "plugin:", "theme:")):
         return key
     require(action != "skip", "Only plugins and themes can be skipped.")
     require(scope in cfg.profiles() + ["local"], "Unknown scope")
     saved = load(layer(scope)).get("apps", {})
-    saved_in_scope = {entry for group in cfg.SCHEMA["apps"] for entry in saved.get(group, [])}
+    saved_in_scope = {entry for group in cfg.APP_GROUPS for entry in saved.get(group, [])}
     if action == "forget" and key in saved_in_scope:
         return key
 
     conf, prov = cfg.config_with_provenance()
+    pinned = cfg.lasting_pins(scope)
+    # These short names already mean the package itself here, even when no row lists it.
+    literal = pinned & apps.PACKAGE_ALIASES.keys()
     return apps.saved_name(
         apps.inventory(conf, provenance=prov),
         key,
         action,
-        known={*saved.get("aur", []), *apps.recorded_aur()},
+        known={*saved.get("aur", []), *apps.recorded_aur(), *literal},
         saved_in_scope=saved_in_scope,
-        pinned=cfg.lasting_pins(scope),
+        pinned=pinned,
         scope=scope,
     )
 

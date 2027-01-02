@@ -14,6 +14,7 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+import configuration as cfg
 import secret_scan
 from common import (
     BW_MISE,
@@ -3828,6 +3829,23 @@ class Repo:
                 warnings.append(shell_warn)
         return {"files": files, "items": items, "warnings": warnings}
 
+    def _incoming_settings(self, items):
+        """Return the new bytes of each Omasync settings file in a diff, or None when it is deleted."""
+        found = {}
+        for item in items:
+            file = HOME / item["path"]
+            if file in (cfg.SHARED, cfg.LOCAL) or (
+                file.parent == cfg.CONFIG / "profiles" and file.suffix == ".toml"
+            ):
+                found[file] = None if item["status"] == "D" else item["new_oid"]
+        for file, oid in found.items():
+            if oid:
+                # Read one at a time, because a batch leaves files out when they are too large together.
+                result = self.read_blobs([oid])
+                require(not result["missing"], f"Could not read the incoming {file}.")
+                found[file] = result["blobs"].get(oid)  # Omasync cannot use a file above the limit.
+        return found
+
     def incoming(self, rev, paths=()):
         return self.incoming_details(rev, paths)["files"]
 
@@ -4084,6 +4102,8 @@ class Repo:
             bound_files = [
                 [item["path"], item["new_mode"], item["new_oid"]] for item in details["items"]
             ]
+            # Settings saved by an older version can rely on a shared entry that the pull removes.
+            marks = cfg.pull_marks(self._incoming_settings(details["items"]))
             snapshot = {
                 "action": "pull",
                 "branch": branch,
@@ -4091,6 +4111,7 @@ class Repo:
                 "remote_oid": oid,
                 "fetch_url": remote_info["fetch"]["url"],
                 "files": bound_files,
+                "marks": [[str(file), names] for file, names in marks],
             }
             return {
                 "action": "pull",
@@ -4100,9 +4121,14 @@ class Repo:
                 "oid": oid,
                 "files": details["files"],
                 "warnings": details["warnings"],
-                "notes": [],
+                "notes": [
+                    f"Also adds {', '.join(names)} to apps.exact in ~/{file.relative_to(HOME)}, so your "
+                    "choice there keeps meaning the package with that name."
+                    for file, names in marks
+                ],
                 "review_token": compute_review_token(snapshot),
                 "status": status,
+                "_marks": marks,
             }
 
         if action == "sync" and status["files"]:
@@ -4245,6 +4271,7 @@ class Repo:
                 for_preview=True,
             )
         plan.pop("_push_ctx", None)
+        plan.pop("_marks", None)
         return plan
 
     def sync(
@@ -4281,7 +4308,8 @@ class Repo:
         if resolved == "pull":
             reviewed_token = plan["review_token"]
             reviewed_oid = plan["oid"]
-            confirm(clean("Fast-forward: " + ", ".join(plan["files"]) + warn_block))
+            notes = "".join("\n" + note for note in plan["notes"])
+            confirm(clean("Fast-forward: " + ", ".join(plan["files"]) + notes + warn_block))
             recheck = self._sync_plan_internal("pull", fetch_remote=False)
             require(
                 recheck.get("review_token") == reviewed_token,
@@ -4298,6 +4326,7 @@ class Repo:
             emit_panel_event({"event": "progress", "stage": "pull"})
             with non_cancellable("pull"):
                 self.git("merge", "--ff-only", reviewed_oid, no_replace=True)
+                cfg.save_pull_marks(recheck2["_marks"])
             return self.status()
 
         if resolved == "checkpoint-push":

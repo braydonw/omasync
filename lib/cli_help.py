@@ -221,7 +221,9 @@ Exchange checkpoints with origin after you confirm. Diverged branches, conflicts
 incoming changes that would overwrite local edits stop it.
 
   sync            Pull when origin is ahead. Otherwise commit tracked changes and push
-  pull            Fast-forward to origin
+  pull            Fast-forward to origin. If that would change which app a saved name
+                  means, it also lists the name under exact in your settings, and the
+                  preview says so
   push            Push outgoing checkpoints
 
 Options
@@ -351,6 +353,8 @@ launcher:, plugin:, or theme:. SCOPE is shared (the default), local, or a profil
                     aur        Save an exact AUR package name
                     skip       Never offer this plugin or theme
                     forget     Clear the saved choice
+                  For a name that also means another app, such as emacs for omarchy-emacs,
+                  remove and ignore also list it under exact in the same settings file
   create          Create a web or terminal launcher. STYLE is tile or float. Without
                   details, it asks for them
 
