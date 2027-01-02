@@ -3838,8 +3838,13 @@ class Repo:
                 file.parent == cfg.CONFIG / "profiles" and file.suffix == ".toml"
             ):
                 found[file] = None if item["status"] == "D" else item["new_oid"]
-        blobs = self.read_blobs([oid for oid in found.values() if oid])["blobs"]
-        return {file: blobs.get(oid) for file, oid in found.items()}
+        for file, oid in found.items():
+            if oid:
+                # Read one at a time, because a batch leaves files out when they are too large together.
+                result = self.read_blobs([oid])
+                require(not result["missing"], f"Could not read the incoming {file}.")
+                found[file] = result["blobs"].get(oid)  # Omasync cannot use a file above the limit.
+        return found
 
     def incoming(self, rev, paths=()):
         return self.incoming_details(rev, paths)["files"]

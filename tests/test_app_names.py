@@ -457,6 +457,26 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
         self.assertEqual([f["name"] for f in status["files"]], [".config/omasync/profiles/desk.toml"])
         self.assertEqual(self.removals(), [("remove", "emacs")])
 
+    def test_a_large_pull_reads_every_settings_file(self):
+        self.py("""
+import configuration as c, repository
+blobs = {f"{n:040x}": b"# %d\\n" % n + b"# sample\\n" * 55_000 for n in range(40)}
+def read_blobs(oids, **kw):
+    # Like the real one, leave out what does not fit in the total.
+    kept, total = {}, 0
+    for oid in oids:
+        if total + len(blobs[oid]) <= repository.secret_scan.MAX_TOTAL_BYTES:
+            kept[oid] = blobs[oid]
+            total += len(blobs[oid])
+    return dict(blobs=kept, missing=[], oversized=[], non_blob=[], aggregate_exceeded=len(kept) < len(oids))
+repo = repository.Repo()
+repo.read_blobs = read_blobs
+items = [dict(path=f".config/omasync/profiles/p{n}.toml", status="M", new_oid=oid) for n, oid in enumerate(blobs)]
+found = repo._incoming_settings([*items, dict(path=".config/omasync/config.toml", status="D", new_oid="0")])
+assert found.pop(c.SHARED) is None
+assert list(found.values()) == list(blobs.values())
+""")
+
     def test_a_pull_marks_only_choices_it_did_not_bring(self):
         pin, older = '[apps]\npackages = ["emacs"]\n', '[apps]\nremove = ["emacs"]\n'
         local = self.write(".config/omasync/local.toml", "")
@@ -509,6 +529,14 @@ except ValueError as exc:
     assert "Nothing was pulled" in str(exc) and "on the machine that pushed" in str(exc), exc
 else:
     raise AssertionError("planned a mark that cannot be saved")
+# A full list cannot take another name.
+full = 'remove = ["emacs"]\\nexact = ' + str([f"sample{n}" for n in range(500)]).replace("'", '"')
+try:
+    c.pull_marks({c.SHARED: None, desk: f"[apps]\\n{full}\\n".encode()})
+except ValueError as exc:
+    assert "cannot add that to apps.exact" in str(exc), exc
+else:
+    raise AssertionError("planned a list that the next plan refuses")
 # A file that stops being editable during the pull does not keep the others from being marked.
 desk.write_text('apps = {remove = ["emacs"]}')
 try:

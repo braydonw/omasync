@@ -809,17 +809,12 @@ def borrowed_names(incoming=None):
 
 def _mark_exact(borrowed):
     """Render each file with these names marked, so they keep their meaning without the other file."""
-    return [
-        (
-            file,
-            render_update(
-                file,
-                "apps",
-                {"exact": sorted({*load(file).get("apps", {}).get("exact", []), *names})},
-            ),
-        )
-        for file, names in borrowed.items()
-    ]
+    rendered = []
+    for file, names in borrowed.items():
+        marked = sorted({*load(file).get("apps", {}).get("exact", []), *names})
+        require(len(marked) <= 500, f"Too many names in apps.exact: {file}")
+        rendered.append((file, render_update(file, "apps", {"exact": marked})))
+    return rendered
 
 
 def pull_marks(incoming):
@@ -851,8 +846,7 @@ def pull_marks(incoming):
             where = " on the machine that pushed this change" if file in incoming else ""
             raise ValueError(
                 f"Nothing was pulled. It would change which app {', '.join(lost)} means in {file}, and "
-                f"Omasync cannot edit the [apps] table there. Add {', '.join(lost)} to apps.exact in "
-                f"that file{where} first."
+                f"Omasync cannot add that to apps.exact there. Edit the file{where} first."
             ) from None
         marks.append((file, lost))
     return marks
