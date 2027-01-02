@@ -337,6 +337,7 @@ def config_with_provenance(which=None):
     pinned = set()
     shortened = set()  # Each app and file where the app was saved under its short name.
     replacing = {}  # The file whose packages entry replaces the choices under each short name.
+    overridden = set()  # Each app and file whose choice a replaced one had already overridden.
     for position, (scope_name, source) in enumerate(data):
         for short in replaced.get(position, ()):
             # Show the replaced choices beside the entry that replaces them.
@@ -346,6 +347,7 @@ def config_with_provenance(which=None):
             history[short] = [event for event in events if (app, event[0]) in shortened]
             if kept := [event for event in events if (app, event[0]) not in shortened]:
                 history[app] = kept
+                overridden |= {(app, event[0]) for event in kept}
         apps_table = source.get("apps", {})
         # A pin makes the name literal in the whole file, whatever the order of its lists.
         pinned |= {v for group in ("aur", "packages") for v in apps_table.get(group, [])}
@@ -401,7 +403,7 @@ def config_with_provenance(which=None):
                 "inherited_action": "",
             }
         else:
-            remaining = [(s, a) for s, a in events if s != last_scope]
+            remaining = [(s, a) for s, a in events if s != last_scope and (k, s) not in overridden]
             if replacing.get(k) == last_scope and (
                 prov.ranks.get(apps.PACKAGE_ALIASES[k], -1) >= prov.ranks[k]
             ):

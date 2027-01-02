@@ -440,6 +440,11 @@ for short, real in {real!r}.items():
         assert plan == [("install", short)], (own, plan)
         row = rows[short]
         assert (row["preference_scope"], row["inherited_action"]) == ("local", ""), (own, row)
+    # Nor one that an entry in between had already overridden.
+    own = f'packages = ["{{short}}", "{{real}}"]'
+    _, rows = check(f'remove = ["{{real}}"]', f'install = ["{{short}}"]', own)
+    assert rows[real]["preference_actions"] == {{"shared": "remove", "local": "install"}}, rows[real]
+    assert rows[real]["inherited_action"] == "", rows[real]
     _, rows = check(f'remove = ["{{short}}"]', pin, pin)
     assert rows[short]["inherited_scope"] == "desk", rows[short]
     # A spelled out name and an AUR entry always mean one exact package.
