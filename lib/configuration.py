@@ -181,21 +181,21 @@ def merge(layers, local_layer=None):
             literal = pinned
             if section == "apps":
                 # A pin makes the name literal in the whole file, whatever the order of its lists.
+                pins = set()
                 for group in ("aur", "packages"):
                     entries = table.get(group)
-                    pinned |= (
+                    pins |= (
                         {v for v in entries if isinstance(v, str)} if type(entries) is list else set()
                     )
                 marked = table.get("exact", [])
                 require(type(marked) is list and len(marked) <= 500, "Expected a list for apps.exact")
                 marked = {name(v) for v in marked}
-                # The mark covers only this file, so spell out what an earlier file means by the name.
+                # Pins and marks do not change earlier files, so spell out what those mean by the name.
+                changed = (pins | marked) - pinned - exact
                 for group in STOCK_GROUPS:
                     if group in out:
-                        out[group] = [
-                            apps.canonical_key(x) if x in marked - pinned - exact else x
-                            for x in out[group]
-                        ]
+                        out[group] = [apps.canonical_key(x) if x in changed else x for x in out[group]]
+                pinned |= pins
                 exact |= marked
                 literal = pinned | marked
             for key, val in table.items():

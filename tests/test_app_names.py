@@ -317,6 +317,11 @@ assert plan(marked, unmarked) == every
 ignored = marked.replace("remove", "ignore")
 assert plan(unmarked, ignored) == others
 assert plan(marked, unmarked.replace("remove", "ignore")) == names
+# A later packages or aur entry does not change what an earlier file means by the name.
+for group in ("packages", "aur"):
+    pinned = f"[apps]\\n{group} = {listed}\\n"
+    assert plan(unmarked, pinned) == others
+    assert plan(unmarked.replace("remove", "ignore"), pinned) == []
 # A later choice for the same package wins over a marked one.
 assert plan(marked, ignored) == []
 assert plan(marked, f"[apps]\\npackages = {listed}\\n") == []
@@ -327,6 +332,89 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
         pass
     else:
         raise AssertionError(bad)
+""")
+
+    # Save settings for each layer, and return the plan and the rows that the details show.
+    LAYERS = """
+import apps, configuration as c
+def check(shared="", desk="", local=""):
+    tables = {c.SHARED: shared, c.layer("desk"): desk, c.LOCAL: local}
+    for file, apps_table in tables.items():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        machine = '[machine]\\nprofile = "desk"\\n' if file == c.LOCAL else ""
+        file.write_text(machine + "[apps]\\n" + apps_table + "\\n")
+    conf, prov = c.config_with_provenance()
+    plan = sorted((o["kind"], o["name"]) for o in c.operations(conf, provenance=prov))
+    return plan, {r["name"]: r for r in apps.inventory(conf, provenance=prov)}
+"""
+
+    def test_a_later_pin_keeps_an_earlier_choice_for_the_other_app(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        for installed, action, plan in (
+            (both, "remove", [("remove", "omarchy-emacs")]),
+            ({"emacs": "emacs"}, "install", [("install", "omarchy-emacs")]),
+            (both, "ignore", []),
+        ):
+            self.fake_pacman(installed=installed, repository=both)
+            self.py(f"""{self.LAYERS}
+action, plan = {action!r}, {plan!r}
+for group in ("packages", "aur"):
+    pin = group + ' = ["emacs"]'
+    for first, second in (("shared", "desk"), ("shared", "local"), ("desk", "local")):
+        texts = {{first: action + ' = ["emacs"]', second: pin}}
+        found, rows = check(**texts)
+        assert found == plan, (texts, found)
+        # The details name the same choices as the plan.
+        app, package = rows["omarchy-emacs"], rows["emacs"]
+        assert app["desired"] == ("" if action == "ignore" else action), (texts, app)
+        saved = {{}} if action == "ignore" else {{first: action}}
+        assert app["preference_actions"] == saved, (texts, app)
+        assert package["desired"] == "install", (texts, package)
+        assert package["preference_actions"] == {{second: "install"}}, (texts, package)
+        conf, prov = c.config_with_provenance()
+        unmanaged = {{r["name"] for r in apps.inventory(conf, "unmanaged", provenance=prov)}}
+        assert not unmanaged & {{"emacs", "omarchy-emacs"}}, (texts, unmanaged)
+    # A later file can still change the choice for either package.
+    texts = {{"shared": action + ' = ["emacs"]', "desk": pin}}
+    assert check(**texts, local='ignore = ["omarchy-emacs"]')[0] == []
+    assert check(**texts, local='remove = ["emacs"]')[0] == sorted([*plan, ("remove", "emacs")])
+""")
+
+    def test_a_later_pin_for_a_name_without_a_package_still_means_the_app(self):
+        # voxtype-bin provides voxtype, and no package is called voxtype or epic.
+        voice, games = "voxtype-bin", "epic-games-launcher-bin"
+        self.fake_pacman(
+            installed={voice: voice, games: games, "zen-browser-bin": "zen-browser-bin"},
+            repository={voice: voice, "voxtype": voice, games: games, "zen": "sample-zen"},
+        )
+        self.py(f"""{self.LAYERS}
+for short, real in (("voxtype", {voice!r}), ("epic", {games!r})):
+    pin = f'packages = ["{{short}}"]'
+    for earlier in (short, real):
+        # Omasync must not remove the app that the later file asks for.
+        for action in ("remove", "install", "ignore"):
+            plan, rows = check(shared=f'{{action}} = ["{{earlier}}"]', local=pin)
+            assert plan == [], plan
+            assert real not in rows
+            row = rows[short]
+            assert row["desired"] == "install" and row["installed"], row
+            assert (row["preference_scope"], row["inherited_scope"]) == ("local", "shared"), row
+        # An AUR entry names one package, so the earlier choice is for another one.
+        plan, _ = check(shared=f'remove = ["{{earlier}}"]', local=f'aur = ["{{short}}"]')
+        assert plan == [("install", short), ("remove", real)], plan
+    # A later choice for the app still wins over an earlier packages entry.
+    assert check(shared=pin, local=f'remove = ["{{real}}"]')[0] == [("remove", real)]
+# Another package provides zen here, so that entry is not for Zen Browser.
+plan, _ = check(shared='remove = ["zen"]', local='packages = ["zen"]')
+assert plan == [("install", "zen"), ("remove", "zen-browser-bin")], plan
+# Without a healthy database, Omasync cannot tell, so it refuses to plan a removal.
+apps.sync_db_findings = lambda: ["sample.db is missing."]
+try:
+    check(shared='remove = ["voxtype"]', local='packages = ["voxtype"]')
+except ValueError as exc:
+    assert "Could not check enabled repositories for voxtype" in str(exc), exc
+else:
+    raise AssertionError("planned")
 """)
 
     def test_a_marked_name_is_found_when_no_list_shows_the_package(self):

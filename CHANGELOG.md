@@ -11,6 +11,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 ### Fixed
 
 - A `remove` or `ignore` choice for a package such as `emacs` no longer means `omarchy-emacs` after the shared `packages` or `aur` entry for it is cleared. Omasync saves the `exact` mark with the choice. It also adds the mark to choices from older versions when `omasync apps remember NAME forget` or a pull removes the entry they relied on. If it cannot edit a settings file, it stops before the change when it can, and says what to add.
+- A `packages` or `aur` entry for a name such as `emacs` no longer cancels an earlier settings file's choice for the other app with that short name, `omarchy-emacs`. They are different packages, and the saved-preference details already showed both choices. **Check `omasync plan` after this update if a profile or `local.toml` has such an entry.** With `remove = ["emacs"]` in an earlier file, the plan now removes `omarchy-emacs`, and with `install = ["emacs"]` it now installs it. This is what the earlier file already did on machines without the later entry. To keep the old result, add `ignore = ["omarchy-emacs"]` to the later file. This applies to every short name, such as `chrome`, `hex`, and `claude`.
+- When no package has exactly the short name, such as `voxtype` for `voxtype-bin`, a later `packages` entry for it still overrides the earlier choice for the app, including one that spells out `voxtype-bin`. The plan no longer removes the app in that case, or tries to install it again.
 
 ## [0.19.4] - 2027-01-02
 
