@@ -336,8 +336,16 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
 """)
 
     # Save settings for each layer, and return the plan and the rows that the details show.
+    # The fake pacman never changes during one script, and starting it is slow, so ask it only once.
     LAYERS = """
 import apps, configuration as c
+real_run, answers = apps.run, {}
+def run(*args, **options):
+    key = repr((args, sorted(options.items())))
+    if key not in answers:
+        answers[key] = real_run(*args, **options)
+    return answers[key]
+apps.run = run
 def check(shared="", desk="", local=""):
     tables = {c.SHARED: shared, c.layer("desk"): desk, c.LOCAL: local}
     for file, apps_table in tables.items():
