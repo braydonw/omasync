@@ -4,6 +4,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.21.0] - 2027-01-02
+
 ### Added
 
 - `exact` under `[apps]` lists the names in a settings file that mean the package with exactly that name, such as `emacs` instead of `omarchy-emacs`. It applies only to that file, and existing files keep their meaning. Older versions of Omasync refuse a settings file with `exact`, so update every machine that shares your settings first.
@@ -474,7 +476,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.20.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/braydonw/omasync/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.8...v0.20.0
 [0.19.8]: https://github.com/braydonw/omasync/compare/v0.19.7...v0.19.8
 [0.19.7]: https://github.com/braydonw/omasync/compare/v0.19.6...v0.19.7
