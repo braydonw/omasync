@@ -336,10 +336,12 @@ def config_with_provenance(which=None):
     extra_history = {}
     pinned = set()
     shortened = set()  # Each app and file where the app was saved under its short name.
+    replacing = {}  # The file whose packages entry replaces the choices under each short name.
     for position, (scope_name, source) in enumerate(data):
         for short in replaced.get(position, ()):
             # Show the replaced choices beside the entry that replaces them.
             app = apps.PACKAGE_ALIASES[short]
+            replacing[short] = scope_name
             events = history.pop(app, [])
             history[short] = [event for event in events if (app, event[0]) in shortened]
             if kept := [event for event in events if (app, event[0]) not in shortened]:
@@ -400,6 +402,10 @@ def config_with_provenance(which=None):
             }
         else:
             remaining = [(s, a) for s, a in events if s != last_scope]
+            if replacing.get(k) == last_scope and (
+                prov.ranks.get(apps.PACKAGE_ALIASES[k], 0) > prov.ranks[k]
+            ):
+                remaining = []  # A later choice for the app also overrides the ones replaced here.
             if remaining:
                 inh_scope, inh_action = remaining[-1]
             else:
