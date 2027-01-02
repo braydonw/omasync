@@ -18,6 +18,9 @@ remove = []
 # Use packages or aur to override automatic installer selection.
 packages = []
 aur = []
+# Omasync reads some names as short names, such as emacs for omarchy-emacs. List a name here when this
+# file's install, remove, or ignore means the package with exactly that name.
+# exact = ["emacs"]
 
 [setup]
 # First setup only. Review removal of web apps, TUIs, icons, and selected packages.

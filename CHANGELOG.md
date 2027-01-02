@@ -4,6 +4,14 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Added
+
+- `exact` under `[apps]` lists the names in a settings file that mean the package with exactly that name, such as `emacs` instead of `omarchy-emacs`. It applies only to that file, and existing files keep their meaning. Update Omasync on every machine that shares a profile before saving such a choice in it, because older versions refuse a file with `exact`.
+
+### Fixed
+
+- A `remove` or `ignore` choice for a package such as `emacs` no longer means `omarchy-emacs` after the shared `packages` or `aur` entry for it is cleared. Omasync saves the `exact` mark with the choice. It also adds the mark to choices from older versions when `omasync apps remember NAME forget` or a pull removes the entry they relied on.
+
 ## [0.19.4] - 2027-01-02
 
 ### Fixed

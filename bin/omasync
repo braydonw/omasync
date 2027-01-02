@@ -1508,7 +1508,11 @@ def main(o):
                 allow_unknown_visibility=o.allow_unknown_visibility,
                 for_preview=True,
             )
-        return repo.sync(
+        try:
+            borrowed = cfg.borrowed_names()
+        except (AttributeError, OSError, TypeError, ValueError):
+            borrowed = {}  # Settings that cannot be read must not stop the pull that could fix them.
+        result = repo.sync(
             op,
             confirm,
             " ".join(args),
@@ -1518,6 +1522,8 @@ def main(o):
             allow_public=o.allow_public,
             allow_unknown_visibility=o.allow_unknown_visibility,
         )
+        # Settings saved by an older version can rely on a shared entry that the pull removed.
+        return repo.status() if borrowed and cfg.keep_borrowed(borrowed) else result
     raise ValueError("Unknown command. Use omasync help.")
 
 
@@ -1616,13 +1622,13 @@ def _show_preview(value):
 
 def _remember_name(key, action, scope):
     """Resolve a typed app name to the one to save. Names with a type prefix are already exact."""
-    require(action in (*cfg.SCHEMA["apps"], "skip", "forget"), "Unknown preference")
+    require(action in (*cfg.APP_GROUPS, "skip", "forget"), "Unknown preference")
     if key.startswith(("launcher:", "plugin:", "theme:")):
         return key
     require(action != "skip", "Only plugins and themes can be skipped.")
     require(scope in cfg.profiles() + ["local"], "Unknown scope")
     saved = load(layer(scope)).get("apps", {})
-    saved_in_scope = {entry for group in cfg.SCHEMA["apps"] for entry in saved.get(group, [])}
+    saved_in_scope = {entry for group in cfg.APP_GROUPS for entry in saved.get(group, [])}
     if action == "forget" and key in saved_in_scope:
         return key
 

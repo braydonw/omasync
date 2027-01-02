@@ -76,8 +76,9 @@ _rename_noreplace = extras._rename_noreplace
 _path_exists = extras._path_exists
 
 STOCK_GROUPS = ("install", "remove", "ignore")
+APP_GROUPS = ("install", "remove", "aur", "packages", "ignore")
 SCHEMA = {
-    "apps": ("install", "remove", "aur", "packages", "ignore"),
+    "apps": (*APP_GROUPS, "exact"),
     "launchers": ("omarchy", "web", "tui"),
     "plugins": ("install", "skip"),
     "themes": ("install", "skip"),
@@ -138,6 +139,7 @@ def _merge_stock_groups(out, table):
 def merge(layers, local_layer=None):
     cfg = {}
     pinned = set()
+    exact = set()  # Names in the merged lists that mean the package itself without a pin.
     for source in layers:
         seen = set()
         require(source.get("version", 1) == 1, "Unsupported configuration version")
@@ -175,6 +177,7 @@ def merge(layers, local_layer=None):
                         out.setdefault(key, []).append(v)
                 continue
             out = cfg.setdefault(section, {})
+            literal = pinned
             if section == "apps":
                 # A pin makes the name literal in the whole file, whatever the order of its lists.
                 for group in ("aur", "packages"):
@@ -182,8 +185,22 @@ def merge(layers, local_layer=None):
                     pinned |= (
                         {v for v in entries if isinstance(v, str)} if type(entries) is list else set()
                     )
+                marked = table.get("exact", [])
+                require(type(marked) is list and len(marked) <= 500, "Expected a list for apps.exact")
+                marked = {name(v) for v in marked}
+                # The mark covers only this file, so spell out what an earlier file means by the name.
+                for group in STOCK_GROUPS:
+                    if group in out:
+                        out[group] = [
+                            apps.canonical_key(x) if x in marked - pinned - exact else x
+                            for x in out[group]
+                        ]
+                exact |= marked
+                literal = pinned | marked
             for key, val in table.items():
                 require(key in SCHEMA[section], f"Unknown setting: {section}.{key}")
+                if section == "apps" and key == "exact":
+                    continue
                 if section == "defaults":
                     out[key] = name(val)
                 elif key in ("remote_changes", "default_changes", "remove_preinstalls"):
@@ -213,16 +230,21 @@ def merge(layers, local_layer=None):
                             ident = v
                             if section in ("apps", "setup"):
                                 name(v)
-                        resolved = identity(section, ident, key, pinned=pinned)
+                        resolved = identity(section, ident, key, pinned=literal)
+                        if section == "apps" and v in exact:
+                            v = resolved
                         for group, entries in out.items():
                             if section == "setup" and group != "run":
                                 continue
                             out[group] = [
                                 x
                                 for x in entries
-                                if identity(section, x, group, pinned=pinned) != resolved
+                                if identity(section, x, group, pinned=pinned | exact) != resolved
                             ]
                         out.setdefault(key, []).append(v)
+    chosen = {v for group in STOCK_GROUPS for v in cfg.get("apps", {}).get(group, [])}
+    if exact & chosen:
+        cfg["apps"]["exact"] = sorted(exact & chosen)
     stock_names = {title for titles in launchers.stock_preferences(cfg).values() for title in titles}
     launcher_names = set(launchers.definitions(cfg))
     overlap = sorted(stock_names & launcher_names)
@@ -301,15 +323,16 @@ def config_with_provenance(which=None):
         apps_table = source.get("apps", {})
         # A pin makes the name literal in the whole file, whatever the order of its lists.
         pinned |= {v for group in ("aur", "packages") for v in apps_table.get(group, [])}
+        literal = pinned | set(apps_table.get("exact", []))
         for group, entries in apps_table.items():
             if group in ("install", "remove", "aur", "packages"):
                 action = "remove" if group == "remove" else "install"
                 for v in entries:
-                    k = identity("apps", v, group, pinned=pinned)
+                    k = identity("apps", v, group, pinned=literal)
                     history.setdefault(k, []).append((scope_name, action))
             elif group == "ignore":
                 for v in entries:
-                    k = identity("apps", v, group, pinned=pinned)
+                    k = identity("apps", v, group, pinned=literal)
                     history.setdefault(k, []).append((scope_name, "ignore"))
         launchers_table = source.get("launchers", {})
         if not isinstance(launchers_table, dict):
@@ -717,13 +740,83 @@ def _remember_launcher(
     return result
 
 
+def _pins(table):
+    return {item for group in ("aur", "packages") for item in table.get(group, [])}
+
+
 def lasting_pins(scope):
     """Return the exact package names that a choice saved in this scope can always rely on.
 
     The active profile's pins do not count, because a local choice outlives a profile switch.
     """
-    tables = [load(file).get("apps", {}) for file in {SHARED, layer(scope)}]
-    return {item for table in tables for group in ("aur", "packages") for item in table.get(group, [])}
+    own = load(layer(scope)).get("apps", {})
+    return _pins(load(SHARED).get("apps", {})) | _pins(own) | set(own.get("exact", []))
+
+
+def _chosen(table):
+    return {item for group in STOCK_GROUPS for item in table.get(group, [])}
+
+
+def _borrowed(table, pins):
+    """Return the short names here that mean an exact package only because of pins in other files."""
+    names = (_chosen(table) & pins) - _pins(table) - set(table.get("exact", []))
+    return {item for item in names if item in apps.PACKAGE_ALIASES}
+
+
+def borrowed_names():
+    """Return, by settings file, the names whose meaning depends on a pin in another file."""
+    shared = _pins(load(SHARED).get("apps", {}))
+    active = _pins(load(layer(profile())).get("apps", {}))
+    result = {}
+    for scope in [*profiles()[1:], "local"]:
+        try:
+            table = load(layer(scope)).get("apps", {})
+            names = _borrowed(table, shared | active if scope == "local" else shared)
+        except (AttributeError, OSError, TypeError, ValueError):
+            continue  # A broken file that is not in use must not stop a change to another one.
+        if names:
+            result[layer(scope)] = names
+    return result
+
+
+def _mark_exact(borrowed):
+    """Render each file with these names marked, so they keep their meaning without the other file."""
+    return [
+        (
+            file,
+            render_update(
+                file,
+                "apps",
+                {"exact": sorted({*load(file).get("apps", {}).get("exact", []), *names})},
+            ),
+        )
+        for file, names in borrowed.items()
+    ]
+
+
+def keep_borrowed(before):
+    """Mark the names that lost their pin in a pull. before is what borrowed_names returned."""
+    try:
+        after = borrowed_names()
+    except (AttributeError, OSError, TypeError, ValueError):
+        after = {}  # The pins cannot be read now. A mark never changes what the name meant before.
+    lost = {}
+    for file, names in before.items():
+        try:
+            names = _borrowed(load(file).get("apps", {}), names) - after.get(file, set())
+        except (AttributeError, OSError, TypeError, ValueError):
+            continue
+        if names:
+            lost[file] = names
+    try:
+        _write_rendered(_mark_exact(lost))
+    except ValueError as exc:
+        listing = ", ".join(sorted({item for names in lost.values() for item in names}))
+        raise ValueError(
+            f"The pull finished, but {listing} no longer means the package with that name in your "
+            f"settings. Add it to apps.exact in {', '.join(map(str, lost))}. {exc}"
+        ) from None
+    return bool(lost)
 
 
 def remember(
@@ -792,17 +885,17 @@ def remember(
         return {"name": item, "scope": scope, "preference": action}
     require(icon_mode is None and icon_name is None, "Icon options apply only to custom launchers.")
     require(expect_review is None, NOT_REVIEWED)
-    require(action in SCHEMA["apps"] + ("forget",), "Unknown preference")
+    require(action in APP_GROUPS + ("forget",), "Unknown preference")
     old = load(file).get("apps", {})
-    prior_pinned = set()
+    marked = set(old.get("exact", []))
+    prior_pinned = set(marked)
     check_layers = [load(SHARED)]
     if scope != "shared":
         if scope == "local" and profile() != "shared":
             check_layers.append(load(layer(profile())))
         check_layers.append(load(file))
     for src in check_layers:
-        tbl = src.get("apps", {})
-        prior_pinned |= set(tbl.get("aur", [])) | set(tbl.get("packages", []))
+        prior_pinned |= _pins(src.get("apps", {}))
     target = identity("apps", item, action, pinned=prior_pinned)
     aliased = apps.PACKAGE_ALIASES.get(item, item)
     write_group = action
@@ -814,14 +907,17 @@ def remember(
         elif aliased != item and item in prior_pinned:
             # Another file holds the pin. Repeat it here, so the name keeps its meaning without that file.
             write_group = next(
-                k
-                for src in reversed(check_layers)
-                for k in ("packages", "aur")
-                if item in src.get("apps", {}).get(k, [])
+                (
+                    k
+                    for src in reversed(check_layers)
+                    for k in ("packages", "aur")
+                    if item in src.get("apps", {}).get(k, [])
+                ),
+                action,
             )
-    # A local choice outlives the active profile, so only a shared pin keeps its name literal.
-    shared_pinned = lasting_pins("shared") if scope != "shared" else set()
-    if action in ("remove", "ignore") and item not in shared_pinned:
+    # A local choice outlives the active profile, so only a shared pin or a mark keeps its name literal.
+    shared_pinned = _pins(load(SHARED).get("apps", {})) if scope != "shared" else set()
+    if action in ("remove", "ignore") and item not in shared_pinned | marked:
         require(
             aliased == item,
             f"{item} aliases {aliased} in apps.{action}; use {aliased} for the Omarchy package or manage {item} directly.",
@@ -842,22 +938,15 @@ def remember(
     next_pinned = prior_pinned | ({item} if write_group in ("aur", "packages") else set())
     same = apps.same_package(
         target,
-        (
-            x
-            for k in SCHEMA["apps"]
-            for x in old.get(k, [])
-            if identity("apps", x, k, pinned=lasting) == x
-        ),
+        (x for k in APP_GROUPS for x in old.get(k, []) if identity("apps", x, k, pinned=lasting) == x),
     )
     if action == "forget":
         # When the two names disagree, clearing one keeps the other's choice.
         saved = {
-            x: k if k in ("remove", "ignore") else "install"
-            for k in SCHEMA["apps"]
-            for x in old.get(k, [])
+            x: k if k in ("remove", "ignore") else "install" for k in APP_GROUPS for x in old.get(k, [])
         }
         same = {x for x in same if saved.get(target, saved[x]) == saved[x]}
-    for k in SCHEMA["apps"]:
+    for k in APP_GROUPS:
         entries = [
             x
             for x in old.get(k, [])
@@ -868,9 +957,22 @@ def remember(
         entries.sort(key=lambda s: (s.lower(), s))
         if entries != old.get(k, []):
             changes[k] = entries
+    new = {**old, **changes}
+    marked -= _chosen(old) - _chosen(new)
+    if write_group in STOCK_GROUPS and aliased != item and target == item:
+        # Mark the name here, so the choice keeps its meaning when another file drops its pin.
+        marked.add(item)
+    if marked != set(old.get("exact", [])):
+        changes["exact"] = sorted(marked) or None
     if changes and not dry_run:
-        backup([file])
-        update(file, "apps", changes)
+        # Older choices in other files can rely on a pin that this change drops.
+        lost = _pins(old) - _pins(new)
+        others = {}
+        if lost & apps.PACKAGE_ALIASES.keys() and scope in ("shared", profile()):
+            for other, names in borrowed_names().items():
+                if names & lost and other != file and (scope == "shared" or other == LOCAL):
+                    others[other] = names & lost
+        _write_rendered([*_mark_exact(others), (file, render_update(file, "apps", changes))])
     return {"name": item, "scope": scope, "preference": action}
 
 

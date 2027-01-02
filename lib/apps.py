@@ -640,7 +640,8 @@ def inventory(cfg, view="all", provenance=None, extra_snapshot=None):
     aur = set(wanted.get("aur", []))
     manual = set(wanted.get("packages", []))
     pinned = aur | manual
-    literal_keys = pinned | {k for k, p in (provenance or {}).items() if p.get("literal")}
+    literal_keys = pinned | set(wanted.get("exact", []))
+    literal_keys |= {k for k, p in (provenance or {}).items() if p.get("literal")}
     installs = {canonical_key(k, pinned=literal_keys) for k in wanted.get("install", [])}
     removals = {canonical_key(k, pinned=literal_keys) for k in wanted.get("remove", [])}
     ignores = {canonical_key(k, pinned=literal_keys) for k in wanted.get("ignore", [])}

@@ -229,6 +229,188 @@ for action in ("install", "remove", "ignore", "forget"):
             failure = self.remember("emacs", action, "local", fail=True)
             self.assertIn(f"apps.{action} reads emacs as omarchy-emacs", failure)
 
+    def test_a_local_choice_keeps_its_package_after_the_shared_pin_is_gone(self):
+        self.check_choice_without_a_pin("local", ".config/omasync/local.toml")
+
+    def test_a_profile_choice_keeps_its_package_after_the_shared_pin_is_gone(self):
+        self.check_choice_without_a_pin("desk", ".config/omasync/profiles/desk.toml")
+
+    def check_choice_without_a_pin(self, scope, path):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        self.fake_pacman(installed=both, repository=both)
+        local = self.write(".config/omasync/local.toml", "")
+        self.write(".config/omasync/profiles/desk.toml", "version = 1\n")
+        file = self.write(path, "version = 1\n")
+        local.write_text('[machine]\nprofile = "desk"\n')
+        for action, expected in (("remove", [("remove", "emacs")]), ("ignore", [])):
+            self.config.write_text('[apps]\npackages = ["emacs"]\n')
+            self.assertEqual(self.remember("emacs", action, scope), "emacs")
+            table = tomllib.loads(file.read_text())["apps"]
+            self.assertEqual((table[action], table["exact"]), (["emacs"], ["emacs"]))
+            self.assertEqual(self.removals(), expected)
+            self.remember("emacs", "forget", "shared")
+            self.assertEqual(self.removals(), expected)
+            # The ignored package stays out of the unmanaged list, and the other app is in it.
+            unmanaged = {r["name"] for r in self.cli("apps", "unmanaged")}
+            self.assertIn("omarchy-emacs", unmanaged)
+            self.assertNotIn("emacs", unmanaged)
+            # The choice can still change without the shared entry.
+            other = "remove" if action == "ignore" else "ignore"
+            self.assertEqual(self.remember("emacs", other, scope), "emacs")
+            self.assertEqual(self.remember("emacs", "install", scope), "emacs")
+            self.assertEqual(self.removals(), [])
+            self.assertEqual(self.remember("omarchy-emacs", "remove", scope), "omarchy-emacs")
+            self.assertEqual(self.removals(), [("remove", "omarchy-emacs")])
+            self.remember("omarchy-emacs", "forget", scope)
+            self.assertEqual(self.remember("emacs", action, scope), "emacs")
+            self.assertEqual(self.removals(), expected)
+        # Clearing the choice clears its mark, and the name means the other app again.
+        self.remember("emacs", "forget", scope)
+        self.assertNotIn("exact", tomllib.loads(file.read_text())["apps"])
+        self.assertIn("aliases", self.refused("emacs", "remove", scope))
+
+    def removals(self):
+        return [(x["kind"], x["name"]) for x in self.cli("plan")]
+
+    def refused(self, name, action, scope):
+        return self.py(f"""
+import configuration as c
+try:
+    c.remember({name!r}, {action!r}, {scope!r})
+except ValueError as exc:
+    print(exc)
+else:
+    raise AssertionError("saved")
+""")
+
+    def test_an_exact_mark_covers_every_short_name_in_its_own_file_only(self):
+        self.py("""
+import apps, configuration as c
+c.LOCAL.parent.mkdir(parents=True, exist_ok=True)
+names = sorted(apps.PACKAGE_ALIASES)
+# Herdr is not a package, so the plan never removes it with pacman.
+others = sorted(set(apps.PACKAGE_ALIASES.values()) - {"ai-herdr-desktop"})
+every = sorted({*names, *others})
+apps.enriched_catalog = lambda: {}
+apps.launchers = lambda: set()
+apps.defaults = lambda: set()
+apps.run = lambda *a, **kw: (
+    "\\n".join(f"{x} 1.0" for x in every) if a[:2] == ("pacman", "-Q")
+    else "\\n".join(every) if a[:2] == ("pacman", "-Qqe") else "")
+def plan(shared, local):
+    c.SHARED.write_text(shared)
+    c.LOCAL.write_text(local)
+    conf, prov = c.config_with_provenance()
+    ops = sorted((o["kind"], o["name"]) for o in c.operations(conf, provenance=prov))
+    plain = sorted((o["kind"], o["name"]) for o in c.operations(conf))
+    assert ops == plain, (ops, plain)
+    return [name for kind, name in ops if kind == "remove"]
+listed = str(names).replace("'", '"')
+unmarked = f"[apps]\\nremove = {listed}\\n"
+marked = f"{unmarked}exact = {listed}\\n"
+# An unmarked name still means the other app, and a marked one means the package itself.
+assert plan("", unmarked) == others
+assert plan("", marked) == names
+# A mark does not change what the same name means in another file, in either order.
+assert plan(unmarked, marked) == every
+assert plan(marked, unmarked) == every
+ignored = marked.replace("remove", "ignore")
+assert plan(unmarked, ignored) == others
+assert plan(marked, unmarked.replace("remove", "ignore")) == names
+# A later choice for the same package wins over a marked one.
+assert plan(marked, ignored) == []
+assert plan(marked, f"[apps]\\npackages = {listed}\\n") == []
+for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
+    try:
+        plan("", f"[apps]\\n{bad}\\n")
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(bad)
+""")
+
+    def test_clearing_a_pin_keeps_choices_from_an_older_version(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        self.fake_pacman(installed=both, repository=both)
+        older = '[apps]\nremove = ["emacs", "chrome"]\n'
+        pinned = '[apps]\npackages = ["emacs"]\n'
+        machine = '[machine]\nprofile = "desk"\n\n'
+        local = self.write(".config/omasync/local.toml", "")
+        desk = self.write(".config/omasync/profiles/desk.toml", "")
+        self.write(".config/omasync/profiles/broken.toml", "[apps\n")  # Not in use.
+        for start, file, scope in (
+            (("", pinned, older), local, "desk"),
+            ((pinned, "", older), local, "shared"),
+            ((pinned, older, ""), desk, "shared"),
+        ):
+            for path, text in zip((self.config, desk, local), start):
+                path.write_text((machine if path == local else "") + text)
+            self.assertEqual(self.removals(), [("remove", "emacs")])
+            self.cli("--dry-run", "apps", "remember", "emacs", "forget", scope)
+            self.assertNotIn("exact", file.read_text())
+            self.cli("apps", "remember", "emacs", "forget", scope)
+            self.assertEqual(self.removals(), [("remove", "emacs")])
+            # Only the name that lost its pin is marked.
+            self.assertEqual(tomllib.loads(file.read_text())["apps"]["exact"], ["emacs"])
+
+    def test_a_pull_that_drops_a_pin_keeps_the_package(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        self.fake_pacman(installed=both, repository=both)
+        remote, other = self.base / "origin", self.base / "laptop"
+        self.cmd("git", "init", "--bare", "-b", "main", remote)
+        self.cmd("git", "--git-dir", self.repo, "remote", "add", "origin", remote)
+        local = self.write(".config/omasync/local.toml", "")
+        desk = self.write(".config/omasync/profiles/desk.toml", "version = 1\n")
+        self.config.write_text('[apps]\npackages = ["emacs"]\n')
+        self.cli("add", ".config/omasync/config.toml", ".config/omasync/profiles/desk.toml")
+        self.cli("checkpoint", "Settings")
+        self.cli("push", "--yes")
+        self.cmd("git", "clone", remote, other)
+        self.cmd("git", "-C", other, "config", "user.name", "Test")
+        self.cmd("git", "-C", other, "config", "user.email", "test@example.invalid")
+        shared = other / ".config/omasync/config.toml"
+
+        def push(text):
+            shared.write_text(text)
+            self.cmd("git", "-C", other, "commit", "-am", "Settings")
+            self.cmd("git", "-C", other, "push")
+            self.cli("fetch")
+
+        # Saved by this version, by an older one, and with settings that cannot be read after the pull.
+        machine = '[machine]\nprofile = "desk"\n\n'
+        older = machine + '[apps]\nremove = ["emacs"]\n'
+        for text, pulled in ((machine, ""), (older, ""), (older, "[apps\n")):
+            local.write_text(text)
+            if text == machine:
+                self.remember("emacs", "remove", "local")
+                before = local.read_text()
+            push(pulled or "version = 1\n")
+            self.cli("pull", "--yes")
+            self.assertEqual(tomllib.loads(local.read_text())["apps"]["exact"], ["emacs"])
+            if text == machine:
+                self.assertEqual(local.read_text(), before)
+            push('[apps]\npackages = ["emacs"]\n' if pulled == "" else "version = 1\n")
+            self.cli("pull", "--yes")
+            self.assertEqual(self.removals(), [("remove", "emacs")])
+        self.assertEqual(desk.read_text(), "version = 1\n")
+        # A pull that keeps the pin changes no settings.
+        push('[apps]\npackages = ["emacs"]\n')
+        self.cli("pull", "--yes")
+        local.write_text(older)
+        push('# Note\n[apps]\npackages = ["emacs"]\n')
+        self.cli("pull", "--yes")
+        self.assertEqual(local.read_text(), older)
+        # A tracked profile is marked too, which the returned status shows.
+        local.write_text(machine)
+        desk.write_text('[apps]\nremove = ["emacs"]\n')
+        self.cli("checkpoint", "Desk")
+        self.cli("push", "--yes")
+        self.cmd("git", "-C", other, "pull")
+        push("version = 1\n")
+        status = self.cli("pull", "--yes")
+        self.assertEqual([f["name"] for f in status["files"]], [".config/omasync/profiles/desk.toml"])
+        self.assertEqual(self.removals(), [("remove", "emacs")])
+
     def test_ignoring_a_failed_install_never_ignores_another_app(self):
         self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')
         local = self.write(".config/omasync/local.toml", "")
