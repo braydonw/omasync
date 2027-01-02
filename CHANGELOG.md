@@ -4,15 +4,78 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+### Fixed
+
+- A `packages` or `aur` entry for `emacs` no longer cancels an earlier settings file's choice for `omarchy-emacs` that uses the short name `emacs`. They are different packages, and the saved-preference details already showed both choices. The same applies to `packages` entries for other short names that are also packages, such as `hex`, and to `aur` entries for any short name, such as `claude`. **Check `omasync plan` after this update if a profile or `local.toml` has such an entry.** If an earlier file has `remove = ["emacs"]`, the plan now removes `omarchy-emacs` here too, as it already does on machines without the later entry. If it has `install = ["emacs"]`, the plan now installs `omarchy-emacs`. To keep the old result, add `ignore = ["omarchy-emacs"]` to the later file.
+- When no package has exactly the short name, as with `voxtype` for `voxtype-bin`, or Omasync cannot check, a later `packages` entry for it still replaces the earlier choice. The saved-preference details now show that.
+
+## [0.21.0] - 2027-01-02
+
 ### Added
 
-- `exact` under `[apps]` lists the names in a settings file that mean the package with exactly that name, such as `emacs` instead of `omarchy-emacs`. It applies only to that file, and existing files keep their meaning. Update Omasync on every machine that shares a profile before saving such a choice in it, because older versions refuse a file with `exact`.
+- `exact` under `[apps]` lists the names in a settings file that mean the package with exactly that name, such as `emacs` instead of `omarchy-emacs`. It applies only to that file, and existing files keep their meaning. Older versions of Omasync refuse a settings file with `exact`, so update every machine that shares your settings first.
 
 ### Fixed
 
-- A `remove` or `ignore` choice for a package such as `emacs` no longer means `omarchy-emacs` after the shared `packages` or `aur` entry for it is cleared. Omasync saves the `exact` mark with the choice. It also adds the mark to choices from older versions when `omasync apps remember NAME forget` or a pull removes the entry they relied on. If it cannot edit a settings file, it stops before the change when it can, and says what to add.
-- A `packages` or `aur` entry for `emacs` no longer cancels an earlier settings file's choice for `omarchy-emacs` that uses the short name `emacs`. They are different packages, and the saved-preference details already showed both choices. The same applies to `packages` entries for other short names that are also packages, such as `hex`, and to `aur` entries for any short name, such as `claude`. **Check `omasync plan` after this update if a profile or `local.toml` has such an entry.** If an earlier file has `remove = ["emacs"]`, the plan now removes `omarchy-emacs` here too, as it already does on machines without the later entry. If it has `install = ["emacs"]`, the plan now installs `omarchy-emacs`. To keep the old result, add `ignore = ["omarchy-emacs"]` to the later file.
-- When no package has exactly the short name, as with `voxtype` for `voxtype-bin`, or Omasync cannot check, a later `packages` entry for it still replaces the earlier choice. The saved-preference details now show that.
+- A `remove` or `ignore` choice for a package such as `emacs` no longer means `omarchy-emacs` after the shared `packages` or `aur` entry for it is cleared. Omasync saves the `exact` mark with the choice. It also adds the mark to choices from older versions when `omasync apps remember NAME forget` or a pull removes the entry they relied on. The pull preview lists the marks it will add. If Omasync cannot edit a settings file that needs one, it stops before changing anything and says what to add.
+
+## [0.20.0] - 2027-01-02
+
+### Added
+
+- `omasync help COMMAND`, `omasync COMMAND --help`, and `-h` explain every command and its options, including what `omasync doctor` checks. `omasync help` now groups commands by task with a short description of each.
+- `omasync version`, `--version`, and `-V` print the version, and the branch when it is not `main`.
+- `omasync timer disable` stops background checks and keeps the timer installed, so `omasync timer enable` works again.
+- `omasync files --search TEXT` lists only paths that contain the text, in any view.
+- `omasync doctor` reports a missing, stopped, or failing background timer when remote checks or reminders are on.
+- Bash completion covers subcommands, scopes, profiles, and the options each command accepts.
+
+### Changed
+
+- `omasync timer` prints readable text instead of JSON. `--json` output is unchanged.
+- Options must be written in full. Abbreviations such as `--js` are refused.
+
+### Fixed
+
+- `omasync files changed FOLDER` and `omasync files tracked FOLDER` list only that folder instead of every file, and every view reports a folder that does not exist.
+- `omasync edit FILE --dry-run` no longer opens the editor.
+- `--dry-run` rejects unknown commands and invalid arguments, and commands that only read show their usual output.
+- Missing or extra arguments show how to use the command instead of `list index out of range` or being ignored. Before, `omasync apply PROFILE EXTRA` still switched profiles.
+- `--staged`, `--expect-review`, `--permissions`, and `--icon` are refused by commands that would ignore them. Before, `omasync checkpoint-files --staged` committed unstaged changes.
+- `--dry-run` previews for `add`, `stage`, and `unstage` check the files and return a review token.
+- The timer warning in Files and `omasync status` also appears when only reminders about default apps need the timer. These are on unless `default_changes = false`.
+- `omasync profile` and `omasync audit` work while another operation is running.
+- Bash completion no longer suggests command names where a file name belongs.
+
+## [0.19.8] - 2027-01-02
+
+### Fixed
+
+- `omasync plan` (and `omasync apply` in the terminal) now reports an advisory `remove-manual` row when `remove` is saved for an installed app that Omasync cannot uninstall automatically, such as a mise development environment or Gaming Tools, noting that it must be removed manually instead of leaving it out silently.
+
+## [0.19.7] - 2027-01-02
+
+### Changed
+
+- Updated the copyright years in `LICENSE` to 2026-2027.
+
+## [0.19.6] - 2027-01-02
+
+### Fixed
+
+- Checkpoints, previews, and grouped suggestions no longer miss a file edited in the same second as a Git index update when its size stays the same, and updating another file no longer hides such an edit.
+
+## [0.19.5] - 2027-01-02
+
+### Changed
+
+- Confirming a reviewed `pull`, `push`, or `sync` with `--expect-review` now fetches from `origin` again, as `checkpoint-push` already did. If a new commit arrived after the preview, `pull` refuses and asks for a new preview instead of applying the older commit.
+- Previews of `pull`, `push`, `sync`, and `checkpoint-push` now work while another Omasync operation is running, like other previews.
+
+### Fixed
+
+- `--dry-run` for `pull`, `push`, `sync`, and `checkpoint-push` no longer saves the results of its fetch. It used to update remote-tracking refs, set the branch's upstream, and write `network.json` and `status.json`. Use **Fetch** or `omasync fetch` to update the saved remote state.
+- `--dry-run` for `checkpoint`, `commit`, `checkpoint-files`, `checkpoint-push`, and `sync` no longer leaves the contents of edited files in the repository's object store.
 
 ## [0.19.4] - 2027-01-02
 
@@ -418,7 +481,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.19.4...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.21.0...HEAD
+[0.21.0]: https://github.com/braydonw/omasync/compare/v0.20.0...v0.21.0
+[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.8...v0.20.0
+[0.19.8]: https://github.com/braydonw/omasync/compare/v0.19.7...v0.19.8
+[0.19.7]: https://github.com/braydonw/omasync/compare/v0.19.6...v0.19.7
+[0.19.6]: https://github.com/braydonw/omasync/compare/v0.19.5...v0.19.6
+[0.19.5]: https://github.com/braydonw/omasync/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/braydonw/omasync/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.19.3
 [0.19.2]: https://github.com/braydonw/omasync/compare/v0.19.1...v0.19.2

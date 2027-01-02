@@ -1,6 +1,5 @@
 """Resolve TOML preferences, preview changes, and apply selected operations."""
 
-import contextlib
 import errno
 import hashlib
 import json
@@ -9,7 +8,9 @@ import re
 import shutil
 import stat
 import subprocess
+import tempfile
 import tomllib
+from pathlib import Path
 
 import app_catalog
 import apps
@@ -788,10 +789,17 @@ def _chosen(table):
     return {item for group in STOCK_GROUPS for item in table.get(group, [])}
 
 
-def _apps_table(file):
-    """Return the usable app lists of a settings file, or none when it cannot be read."""
+def _apps_table(file, incoming=None):
+    """Return the usable app lists of a settings file, or none when it cannot be read.
+
+    incoming holds the bytes to read instead for some files.
+    """
     try:
-        table = load(file).get("apps", {})
+        if file in (incoming or {}):
+            data = tomllib.loads((incoming[file] or b"").decode("utf-8"))
+        else:
+            data = load(file)
+        table = data.get("apps", {})
         return {
             key: [item for item in val if isinstance(item, str)]
             for key, val in table.items()
@@ -806,7 +814,7 @@ def _lists_with(table, item):
     return tuple(k for k, entries in table.items() if k in STOCK_GROUPS and item in entries)
 
 
-def borrowed_names():
+def borrowed_names(incoming=None):
     """Return, by settings file, the short names that mean an exact package only because of another file.
 
     Each name comes with the lists that hold it. Each file is read on its own, because a broken one
@@ -816,13 +824,13 @@ def borrowed_names():
         active = layer(profile())
     except (AttributeError, OSError, ValueError):
         active = SHARED
-    shared = _pins(_apps_table(SHARED))
+    shared = _pins(_apps_table(SHARED, incoming))
     result = {}
     for scope in [*profiles()[1:], "local"]:
         if not NAME.fullmatch(scope):
             continue  # Omasync cannot use a profile with this file name.
-        table = _apps_table(layer(scope))
-        pins = shared | _pins(_apps_table(active)) if scope == "local" else shared
+        table = _apps_table(layer(scope), incoming)
+        pins = shared | _pins(_apps_table(active, incoming)) if scope == "local" else shared
         names = pins & _chosen(table) & apps.PACKAGE_ALIASES.keys()
         if names := names - _pins(table) - set(table.get("exact", [])):
             result[layer(scope)] = {item: _lists_with(table, item) for item in names}
@@ -831,46 +839,57 @@ def borrowed_names():
 
 def _mark_exact(borrowed):
     """Render each file with these names marked, so they keep their meaning without the other file."""
-    return [
-        (
-            file,
-            render_update(
-                file,
-                "apps",
-                {"exact": sorted({*load(file).get("apps", {}).get("exact", []), *names})},
-            ),
-        )
-        for file, names in borrowed.items()
-    ]
+    rendered = []
+    for file, names in borrowed.items():
+        marked = sorted({*load(file).get("apps", {}).get("exact", []), *names})
+        require(len(marked) <= 500, f"Too many names in apps.exact: {file}")
+        rendered.append((file, render_update(file, "apps", {"exact": marked})))
+    return rendered
 
 
-@contextlib.contextmanager
-def keep_borrowed():
-    """Mark the choices that lose their pin in the pull that runs inside this block."""
-    before = borrowed_names()
-    for file, names in before.items():
-        try:
-            _mark_exact({file: names})
-        except ValueError as exc:
-            # After the pull it would be too late, because the next plan could remove the other app.
-            raise ValueError(
-                f"Nothing was pulled. First add {', '.join(sorted(names))} to apps.exact in {file}, "
-                f"so a pull cannot change which app is meant. {exc}"
-            ) from None
-    yield
-    after = borrowed_names()
-    failed = []
-    for file, names in before.items():
-        table = _apps_table(file)
+def pull_marks(incoming):
+    """Return (file, names) for the choices that would lose their pin in a pull. Save nothing.
+
+    incoming maps each file that the pull changes to its new bytes, or None when the pull deletes it.
+    """
+    marks = []
+    after = borrowed_names(incoming)
+    for file, names in borrowed_names().items():
+        table = _apps_table(file, incoming)
         literal = _pins(table) | set(table.get("exact", [])) | after.get(file, {}).keys()
-        # A name that moved to other lists is a new choice that came with the pull.
-        lost = {x for x, lists in names.items() if x not in literal and _lists_with(table, x) == lists}
+        # A name that moved to other lists is a new choice that comes with the pull.
+        lost = sorted(
+            x for x, lists in names.items() if x not in literal and _lists_with(table, x) == lists
+        )
+        if not lost:
+            continue
         try:
-            _write_rendered(_mark_exact({file: lost} if lost else {}))
+            if file in incoming:
+                with tempfile.TemporaryDirectory() as folder:
+                    copy = Path(folder) / file.name
+                    copy.write_bytes(incoming[file])
+                    _mark_exact({copy: lost})
+            else:
+                _mark_exact({file: lost})
+        except ValueError:
+            # After the pull it would be too late, because the next plan could remove the other app.
+            where = " on the machine that pushed this change" if file in incoming else ""
+            raise ValueError(
+                f"Nothing was pulled. It would change which app {', '.join(lost)} means in {file}, and "
+                f"Omasync cannot add that to apps.exact there. Edit the file{where} first."
+            ) from None
+        marks.append((file, lost))
+    return marks
+
+
+def save_pull_marks(marks):
+    """Save what pull_marks returned, after the pull."""
+    failed = []
+    for file, names in marks:
+        try:
+            _write_rendered(_mark_exact({file: names}))
         except (OSError, ValueError) as exc:  # Still mark the other files.
-            failed.append(
-                f"Add {', '.join(sorted(lost))} to apps.exact in {file} before you apply. {exc}"
-            )
+            failed.append(f"Add {', '.join(names)} to apps.exact in {file} before you apply. {exc}")
     require(not failed, "The pull finished, but it changed which app a name means. " + " ".join(failed))
 
 
@@ -1207,6 +1226,16 @@ def _protected_removal(row):
     }
 
 
+def _manual_removal(row):
+    """Explain a saved removal that Omasync cannot run automatically."""
+    return {
+        "kind": "remove-manual",
+        "advisory": True,
+        "name": row["name"],
+        "value": "Omasync cannot uninstall this app. Remove it manually, for example with its own uninstaller.",
+    }
+
+
 def operations(cfg, provenance=None):
     result = []
     extra_snap = extras.snapshot()
@@ -1230,8 +1259,8 @@ def operations(cfg, provenance=None):
             r["desired"] == "install" and r.get("change")
         ):
             if r["desired"] == "remove" and not apps.can_remove(r):
-                if r.get("protected") and not r["name"].startswith("launcher:"):
-                    result.append(_protected_removal(r))
+                if not r["name"].startswith("launcher:"):
+                    result.append(_protected_removal(r) if r.get("protected") else _manual_removal(r))
                 continue
             if r["desired"] == "install" and not apps.can_install(r):
                 continue
