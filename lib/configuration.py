@@ -403,9 +403,9 @@ def config_with_provenance(which=None):
         else:
             remaining = [(s, a) for s, a in events if s != last_scope]
             if replacing.get(k) == last_scope and (
-                prov.ranks.get(apps.PACKAGE_ALIASES[k], 0) > prov.ranks[k]
+                prov.ranks.get(apps.PACKAGE_ALIASES[k], -1) >= prov.ranks[k]
             ):
-                remaining = []  # A later choice for the app also overrides the ones replaced here.
+                remaining = []  # The app's own choice here or later also overrides the replaced ones.
             if remaining:
                 inh_scope, inh_action = remaining[-1]
             else:

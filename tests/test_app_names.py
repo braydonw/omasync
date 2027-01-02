@@ -430,11 +430,16 @@ for short, real in {real!r}.items():
     assert plan == [("install", short)], plan
     assert rows[real]["preference_actions"] == {{"shared": "install"}}, rows[real]
     assert rows[short]["preference_actions"] == {{"desk": "remove", "local": "install"}}, rows[short]
-    # Clearing an entry does not reveal a choice that a later file overrides by the full name.
+    # Clearing an entry does not reveal a choice that the full name overrides in this or a later file.
     for last in ("install", "remove", "ignore"):
         _, rows = check(f'remove = ["{{short}}"]', pin, f'{{last}} = ["{{real}}"]')
         row = rows[short]
         assert (row["preference_scope"], row["inherited_action"]) == ("desk", ""), (last, row)
+    for own in (f'packages = ["{{short}}", "{{real}}"]', f'{{pin}}\\nignore = ["{{real}}"]'):
+        plan, rows = check(shared=f'remove = ["{{short}}"]', local=own)
+        assert plan == [("install", short)], (own, plan)
+        row = rows[short]
+        assert (row["preference_scope"], row["inherited_action"]) == ("local", ""), (own, row)
     _, rows = check(f'remove = ["{{short}}"]', pin, pin)
     assert rows[short]["inherited_scope"] == "desk", rows[short]
     # A spelled out name and an AUR entry always mean one exact package.
