@@ -263,7 +263,8 @@ Options
     "plan": """Usage: omasync plan [PROFILE]
 
 List what apply would change on this machine, for the active profile or another one.
-It never changes anything or runs setup tasks.""",
+It never changes anything or runs setup tasks. It also notes saved removals that
+Omasync cannot do, such as protected packages.""",
     "apply": f"""Usage: omasync apply [PROFILE]
 
 Choose from the pending changes in omasync plan and make them. With PROFILE, this also

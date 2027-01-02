@@ -32,6 +32,24 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - `omasync profile` and `omasync audit` work while another operation is running.
 - Bash completion no longer suggests command names where a file name belongs.
 
+## [0.19.8] - 2027-01-02
+
+### Fixed
+
+- `omasync plan` (and `omasync apply` in the terminal) now reports an advisory `remove-manual` row when `remove` is saved for an installed app that Omasync cannot uninstall automatically, such as a mise development environment or Gaming Tools, noting that it must be removed manually instead of leaving it out silently.
+
+## [0.19.7] - 2027-01-02
+
+### Changed
+
+- Updated the copyright years in `LICENSE` to 2026-2027.
+
+## [0.19.6] - 2027-01-02
+
+### Fixed
+
+- Checkpoints, previews, and grouped suggestions no longer miss a file edited in the same second as a Git index update when its size stays the same, and updating another file no longer hides such an edit.
+
 ## [0.19.5] - 2027-01-02
 
 ### Changed
@@ -449,7 +467,10 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
 [Unreleased]: https://github.com/braydonw/omasync/compare/v0.20.0...HEAD
-[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.5...v0.20.0
+[0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.8...v0.20.0
+[0.19.8]: https://github.com/braydonw/omasync/compare/v0.19.7...v0.19.8
+[0.19.7]: https://github.com/braydonw/omasync/compare/v0.19.6...v0.19.7
+[0.19.6]: https://github.com/braydonw/omasync/compare/v0.19.5...v0.19.6
 [0.19.5]: https://github.com/braydonw/omasync/compare/v0.19.4...v0.19.5
 [0.19.4]: https://github.com/braydonw/omasync/compare/v0.19.3...v0.19.4
 [0.19.3]: https://github.com/braydonw/omasync/compare/v0.19.2...v0.19.3
