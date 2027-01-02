@@ -448,6 +448,14 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
         for desk_before, desk_after, own, marked in (
             # The pull changes ignore to remove, so remove is a new choice for the other app.
             (older.replace("remove", "ignore"), older, "", []),
+            # So is a second list with the same name, even when the old one stays.
+            (older.replace("remove", "ignore"), older + 'ignore = ["emacs"]\n', "", []),
+            (
+                older.replace("remove", "ignore"),
+                'apps = {ignore = ["emacs"], remove = ["emacs"]}',
+                "",
+                [],
+            ),
             # A broken profile does not hide what local settings rely on.
             ("[apps\n", "version = 1\n", older, [local]),
         ):
@@ -462,6 +470,35 @@ with c.keep_borrowed():
 """)
             found = [p for p in (local, desk) if "exact" in p.read_text()]
             self.assertEqual(found, marked)
+        # The pull can bring a profile that Omasync cannot edit, and one with a name it cannot use.
+        self.config.write_text(pin)
+        desk.write_text(older)
+        local.write_text(machine + older)
+        self.py("""
+import configuration as c
+try:
+    with c.keep_borrowed():
+        c.SHARED.write_text("version = 1\\n")
+        c.layer("desk").write_text('apps = {remove = ["emacs"]}\\n')
+        (c.CONFIG / "profiles/desk copy.toml").write_text("version = 1\\n")
+except ValueError as exc:
+    assert "The pull finished" in str(exc) and "desk.toml before you apply" in str(exc), exc
+else:
+    raise AssertionError("hid the profile that it could not mark")
+assert c.load(c.LOCAL)["apps"]["exact"] == ["emacs"]
+""")
+
+    def test_a_marked_name_is_never_saved_as_the_other_app(self):
+        self.fake_pacman(repository={"omarchy-emacs": "omarchy-emacs"})
+        self.config.write_text('[apps]\nremove = ["omarchy-emacs"]\n')
+        local = self.write(
+            ".config/omasync/local.toml", '[apps]\nignore = ["emacs"]\nexact = ["emacs"]\n'
+        )
+        before = local.read_text()
+        failure = self.remember("emacs", "packages", "local", fail=True)
+        self.assertIn("no app or repository package named emacs", failure)
+        self.assertIn("omasync apps remember emacs aur local", failure)
+        self.assertEqual(local.read_text(), before)
 
     def test_ignoring_a_failed_install_never_ignores_another_app(self):
         self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')

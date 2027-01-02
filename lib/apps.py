@@ -1295,6 +1295,14 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=(), scope=
             hint = f"To save the {name} package, use omasync apps remember {name} aur{suffix}."
         raise ValueError(f"apps.{action} reads {name} as {canonical_key(name)}. {hint}")
 
+    def not_found(name):
+        hint = (
+            f"To save an AUR package, use omasync apps remember {name} aur{suffix}."
+            if action in ("install", "packages")
+            else "Check the spelling."
+        )
+        raise ValueError(f"Omasync found no app or repository package named {name}. {hint}")
+
     def check_saved(name):
         # Clearing a name that is not saved here would clear the other app's choice.
         require(
@@ -1310,8 +1318,12 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=(), scope=
         elif misread(key):
             refuse(key)
         return key
-    if action == "packages" and key in known and _in_repository(key):
-        return key  # The name already means this package, so do not look for an app it could stand for.
+    if action == "packages" and key in known:
+        # The name already means this package, so do not look for an app it could stand for.
+        if _in_repository(key):
+            return key
+        if key in PACKAGE_ALIASES and key in pinned:
+            not_found(key)
     row = find_app(rows, key)
     saved = row["name"]
     if saved.startswith("launcher:"):
@@ -1359,12 +1371,7 @@ def saved_name(rows, key, action, known=(), saved_in_scope=(), pinned=(), scope=
         return saved
     if _in_repository(saved):
         return saved
-    hint = (
-        f"To save an AUR package, use omasync apps remember {saved} aur{suffix}."
-        if action in ("install", "packages")
-        else "Check the spelling."
-    )
-    raise ValueError(f"Omasync found no app or repository package named {saved}. {hint}")
+    not_found(saved)
 
 
 def lookup(rows, key):

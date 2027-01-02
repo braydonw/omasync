@@ -771,10 +771,15 @@ def _apps_table(file):
         return {}
 
 
-def borrowed_names():
-    """Return, by settings file, the choices that mean an exact package only because of another file.
+def _lists_with(table, item):
+    """Return the lists that hold a name, in file order, because the last one wins."""
+    return tuple(k for k, entries in table.items() if k in STOCK_GROUPS and item in entries)
 
-    Each choice is a list name and a short name. Each file is read on its own, because a broken one
+
+def borrowed_names():
+    """Return, by settings file, the short names that mean an exact package only because of another file.
+
+    Each name comes with the lists that hold it. Each file is read on its own, because a broken one
     must not hide what the others say.
     """
     try:
@@ -784,11 +789,13 @@ def borrowed_names():
     shared = _pins(_apps_table(SHARED))
     result = {}
     for scope in [*profiles()[1:], "local"]:
+        if not NAME.fullmatch(scope):
+            continue  # Omasync cannot use a profile with this file name.
         table = _apps_table(layer(scope))
         pins = shared | _pins(_apps_table(active)) if scope == "local" else shared
-        pins = (pins & apps.PACKAGE_ALIASES.keys()) - _pins(table) - set(table.get("exact", []))
-        if found := {(k, item) for k in STOCK_GROUPS for item in table.get(k, []) if item in pins}:
-            result[layer(scope)] = found
+        names = pins & _chosen(table) & apps.PACKAGE_ALIASES.keys()
+        if names := names - _pins(table) - set(table.get("exact", [])):
+            result[layer(scope)] = {item: _lists_with(table, item) for item in names}
     return result
 
 
@@ -811,8 +818,7 @@ def _mark_exact(borrowed):
 def keep_borrowed():
     """Mark the choices that lose their pin in the pull that runs inside this block."""
     before = borrowed_names()
-    for file, found in before.items():
-        names = {item for _, item in found}
+    for file, names in before.items():
         try:
             _mark_exact({file: names})
         except ValueError as exc:
@@ -823,15 +829,19 @@ def keep_borrowed():
             ) from None
     yield
     after = borrowed_names()
-    lost = {}
-    for file, found in before.items():
+    failed = []
+    for file, names in before.items():
         table = _apps_table(file)
-        # The same name in another list is a new choice that came with the pull.
-        kept = {(k, item) for k, item in found if item in table.get(k, [])} - after.get(file, set())
-        literal = _pins(table) | set(table.get("exact", []))
-        if names := {item for _, item in kept} - literal:
-            lost[file] = names
-    _write_rendered(_mark_exact(lost))
+        literal = _pins(table) | set(table.get("exact", [])) | after.get(file, {}).keys()
+        # A name that moved to other lists is a new choice that came with the pull.
+        lost = {x for x, lists in names.items() if x not in literal and _lists_with(table, x) == lists}
+        try:
+            _write_rendered(_mark_exact({file: lost} if lost else {}))
+        except (OSError, ValueError) as exc:  # Still mark the other files.
+            failed.append(
+                f"Add {', '.join(sorted(lost))} to apps.exact in {file} before you apply. {exc}"
+            )
+    require(not failed, "The pull finished, but it changed which app a name means. " + " ".join(failed))
 
 
 def remember(
@@ -984,10 +994,9 @@ def remember(
         lost = _pins(old) - _pins(new)
         others = {}
         if lost & apps.PACKAGE_ALIASES.keys() and scope in ("shared", profile()):
-            for other, found in borrowed_names().items():
-                names = {item for _, item in found}
-                if names & lost and other != file and (scope == "shared" or other == LOCAL):
-                    others[other] = names & lost
+            for other, names in borrowed_names().items():
+                if names.keys() & lost and other != file and (scope == "shared" or other == LOCAL):
+                    others[other] = names.keys() & lost
         rendered = [*_mark_exact(others), (file, render_update(file, "apps", changes))]
         if not dry_run:
             _write_rendered(rendered)

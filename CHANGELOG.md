@@ -10,7 +10,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ### Fixed
 
-- A `remove` or `ignore` choice for a package such as `emacs` no longer means `omarchy-emacs` after the shared `packages` or `aur` entry for it is cleared. Omasync saves the `exact` mark with the choice. It also adds the mark to choices from older versions when `omasync apps remember NAME forget` or a pull removes the entry they relied on. A settings file that Omasync cannot edit stops the change before it is made, and Omasync says what to add.
+- A `remove` or `ignore` choice for a package such as `emacs` no longer means `omarchy-emacs` after the shared `packages` or `aur` entry for it is cleared. Omasync saves the `exact` mark with the choice. It also adds the mark to choices from older versions when `omasync apps remember NAME forget` or a pull removes the entry they relied on. If it cannot edit a settings file, it stops before the change when it can, and says what to add.
 
 ## [0.19.4] - 2027-01-02
 
