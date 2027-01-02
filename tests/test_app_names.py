@@ -406,6 +406,30 @@ for short, real in {real!r}.items():
         # A third file cannot bring the replaced choice back.
         for last in ("ignore", "remove"):
             assert check(earlier, pin, f'{{last}} = ["{{short}}"]')[0] == [], (earlier, last)
+    # Only the choice in effect is replaced. A full name keeps its own, and so do the details.
+    for middle, left, actions, below in (
+        (f'install = ["{{real}}"]', [("install", short)], {{"shared": "remove", "desk": "install"}}, ""),
+        (f'aur = ["{{short}}"]', [("install", short), ("remove", real)], {{"shared": "remove"}}, "install"),
+        (
+            f'ignore = ["{{short}}"]\\nexact = ["{{short}}"]',
+            [("install", short), ("remove", real)],
+            {{"shared": "remove"}},
+            "ignore",
+        ),
+    ):
+        earlier = f'remove = ["{{short}}"]'
+        plan, rows = check(earlier, middle, pin)
+        assert plan == left, (middle, plan)
+        assert rows[real]["preference_actions"] == actions, (middle, rows[real])
+        assert "shared" not in rows[short]["preference_actions"], (middle, rows[short])
+        assert rows[short]["inherited_action"] == below, (middle, rows[short])
+        # Clearing the local entry changes nothing for the app.
+        after, _ = check(earlier, middle)
+        assert [x for x in after if x[1] == real] == [x for x in left if x[1] == real], after
+    plan, rows = check(f'install = ["{{real}}"]', f'remove = ["{{short}}"]', pin)
+    assert plan == [("install", short)], plan
+    assert rows[real]["preference_actions"] == {{"shared": "install"}}, rows[real]
+    assert rows[short]["preference_actions"] == {{"desk": "remove", "local": "install"}}, rows[short]
     # A spelled out name and an AUR entry always mean one exact package.
     for earlier, later in ((real, "packages"), (real, "aur"), (short, "aur")):
         plan, _ = check(shared=f'remove = ["{{earlier}}"]', local=f'{{later}} = ["{{short}}"]')

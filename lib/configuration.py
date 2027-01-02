@@ -137,36 +137,16 @@ def _merge_stock_groups(out, table):
             out.setdefault(key, []).append(v)
 
 
-def _app_lists(table):
-    """Return the usable app lists of an [apps] table that may hold mistakes."""
-    return {
-        key: [item for item in val if isinstance(item, str)]
-        for key, val in table.items()
-        if isinstance(val, list)
-    }
-
-
-def replaced_names(layers):
-    """Return the short names whose packages entry replaces an earlier file's choice for the app.
-
-    The entry is for another package only if one has exactly that name, as emacs does. No package is
-    called voxtype, so packages = ["voxtype"] must not leave an earlier removal of voxtype-bin in place.
-    """
-    chosen, found = set(), set()
-    for source in layers:
-        table = source.get("apps", {})
-        table = _app_lists(table) if isinstance(table, dict) else {}
-        found |= chosen & set(table.get("packages", []))
-        chosen |= _chosen(table)
-    return {item for item in found & apps.PACKAGE_ALIASES.keys() if not apps.is_package(item)}
-
-
 def merge(layers, local_layer=None, replaced=None):
-    replaced = replaced_names(layers) if replaced is None else replaced
+    """Merge settings files in order.
+
+    replaced receives, by file position, the short names whose packages entry there replaces an earlier
+    choice for the app, because no package has exactly that name.
+    """
     cfg = {}
     pinned = set()
     exact = set()  # Names in the merged lists that mean the package itself without a pin.
-    for source in layers:
+    for position, source in enumerate(layers):
         seen = set()
         require(source.get("version", 1) == 1, "Unsupported configuration version")
         for section, table in source.items():
@@ -206,21 +186,30 @@ def merge(layers, local_layer=None, replaced=None):
             literal = pinned
             if section == "apps":
                 # A pin makes the name literal in the whole file, whatever the order of its lists.
-                pins = set()
-                for group in ("aur", "packages"):
-                    entries = table.get(group)
-                    pins |= (
-                        {v for v in entries if isinstance(v, str)} if type(entries) is list else set()
-                    )
+                aur, packages = (
+                    {v for v in entries if isinstance(v, str)} if type(entries) is list else set()
+                    for entries in (table.get("aur"), table.get("packages"))
+                )
                 marked = table.get("exact", [])
                 require(type(marked) is list and len(marked) <= 500, "Expected a list for apps.exact")
                 marked = {name(v) for v in marked}
                 # Pins and marks do not change earlier files, so spell out what those mean by the name.
-                changed = (pins | marked) - pinned - exact - replaced
+                changed = (
+                    ((aur | packages | marked) - pinned - exact)
+                    & _chosen(out)
+                    & apps.PACKAGE_ALIASES.keys()
+                )
+                # But no package is called voxtype, so packages = ["voxtype"] must not leave an earlier
+                # removal of voxtype-bin in place. It replaces that choice instead.
+                same = {x for x in changed & packages if not apps.is_package(x)}
+                if same and replaced is not None:
+                    replaced[position] = same
                 for group in STOCK_GROUPS:
                     if group in out:
-                        out[group] = [apps.canonical_key(x) if x in changed else x for x in out[group]]
-                pinned |= pins
+                        out[group] = [
+                            apps.canonical_key(x) if x in changed - same else x for x in out[group]
+                        ]
+                pinned |= aur | packages
                 exact |= marked
                 literal = pinned | marked
             for key, val in table.items():
@@ -341,27 +330,33 @@ class Provenance(dict):
 
 def config_with_provenance(which=None):
     data, local_layer = _layers(which)
-    layers = [source for _, source in data]
-    replaced = replaced_names(layers)
-    cfg = merge(layers, local_layer, replaced)
+    replaced = {}
+    cfg = merge([source for _, source in data], local_layer, replaced)
     history = {}
     extra_history = {}
-    pinned = set(replaced)
-    for scope_name, source in data:
+    pinned = set()
+    shortened = set()  # Each app and file where the app was saved under its short name.
+    for position, (scope_name, source) in enumerate(data):
+        for short in replaced.get(position, ()):
+            # Show the replaced choices beside the entry that replaces them.
+            app = apps.PACKAGE_ALIASES[short]
+            events = history.pop(app, [])
+            history[short] = [event for event in events if (app, event[0]) in shortened]
+            if kept := [event for event in events if (app, event[0]) not in shortened]:
+                history[app] = kept
         apps_table = source.get("apps", {})
         # A pin makes the name literal in the whole file, whatever the order of its lists.
         pinned |= {v for group in ("aur", "packages") for v in apps_table.get(group, [])}
         literal = pinned | set(apps_table.get("exact", []))
         for group, entries in apps_table.items():
-            if group in ("install", "remove", "aur", "packages"):
-                action = "remove" if group == "remove" else "install"
-                for v in entries:
-                    k = identity("apps", v, group, pinned=literal)
-                    history.setdefault(k, []).append((scope_name, action))
-            elif group == "ignore":
-                for v in entries:
-                    k = identity("apps", v, group, pinned=literal)
-                    history.setdefault(k, []).append((scope_name, "ignore"))
+            if group == "exact":
+                continue
+            action = group if group in ("remove", "ignore") else "install"
+            for v in entries:
+                k = identity("apps", v, group, pinned=literal)
+                history.setdefault(k, []).append((scope_name, action))
+                if k != v:
+                    shortened.add((k, scope_name))
         launchers_table = source.get("launchers", {})
         if not isinstance(launchers_table, dict):
             launchers_table = {}
@@ -788,7 +783,12 @@ def _chosen(table):
 def _apps_table(file):
     """Return the usable app lists of a settings file, or none when it cannot be read."""
     try:
-        return _app_lists(load(file).get("apps", {}))
+        table = load(file).get("apps", {})
+        return {
+            key: [item for item in val if isinstance(item, str)]
+            for key, val in table.items()
+            if isinstance(val, list)
+        }
     except (AttributeError, OSError, ValueError):
         return {}
 
