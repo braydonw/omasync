@@ -138,11 +138,16 @@ def _merge_stock_groups(out, table):
             out.setdefault(key, []).append(v)
 
 
-def merge(layers, local_layer=None):
+def merge(layers, local_layer=None, replaced=None):
+    """Merge settings files in order.
+
+    replaced receives, by file position, the short names whose packages entry there replaces an earlier
+    choice for the app, because no package has exactly that name.
+    """
     cfg = {}
     pinned = set()
     exact = set()  # Names in the merged lists that mean the package itself without a pin.
-    for source in layers:
+    for position, source in enumerate(layers):
         seen = set()
         require(source.get("version", 1) == 1, "Unsupported configuration version")
         for section, table in source.items():
@@ -182,21 +187,30 @@ def merge(layers, local_layer=None):
             literal = pinned
             if section == "apps":
                 # A pin makes the name literal in the whole file, whatever the order of its lists.
-                for group in ("aur", "packages"):
-                    entries = table.get(group)
-                    pinned |= (
-                        {v for v in entries if isinstance(v, str)} if type(entries) is list else set()
-                    )
+                aur, packages = (
+                    {v for v in entries if isinstance(v, str)} if type(entries) is list else set()
+                    for entries in (table.get("aur"), table.get("packages"))
+                )
                 marked = table.get("exact", [])
                 require(type(marked) is list and len(marked) <= 500, "Expected a list for apps.exact")
                 marked = {name(v) for v in marked}
-                # The mark covers only this file, so spell out what an earlier file means by the name.
+                # Pins and marks do not change earlier files, so spell out what those mean by the name.
+                changed = (
+                    ((aur | packages | marked) - pinned - exact)
+                    & _chosen(out)
+                    & apps.PACKAGE_ALIASES.keys()
+                )
+                # But no package is called voxtype, so packages = ["voxtype"] must not leave an earlier
+                # removal of voxtype-bin in place. It replaces that choice instead.
+                same = {x for x in changed & packages if not apps.is_package(x)}
+                if same and replaced is not None:
+                    replaced[position] = same
                 for group in STOCK_GROUPS:
                     if group in out:
                         out[group] = [
-                            apps.canonical_key(x) if x in marked - pinned - exact else x
-                            for x in out[group]
+                            apps.canonical_key(x) if x in changed - same else x for x in out[group]
                         ]
+                pinned |= aur | packages
                 exact |= marked
                 literal = pinned | marked
             for key, val in table.items():
@@ -317,25 +331,37 @@ class Provenance(dict):
 
 def config_with_provenance(which=None):
     data, local_layer = _layers(which)
-    cfg = merge([source for _, source in data], local_layer)
+    replaced = {}
+    cfg = merge([source for _, source in data], local_layer, replaced)
     history = {}
     extra_history = {}
     pinned = set()
-    for scope_name, source in data:
+    shortened = set()  # Each app and file where the app was saved under its short name.
+    replacing = {}  # The file whose packages entry replaces the choices under each short name.
+    overridden = set()  # Each app and file whose choice a replaced one had already overridden.
+    for position, (scope_name, source) in enumerate(data):
+        for short in replaced.get(position, ()):
+            # Show the replaced choices beside the entry that replaces them.
+            app = apps.PACKAGE_ALIASES[short]
+            replacing[short] = scope_name
+            events = history.pop(app, [])
+            history[short] = [event for event in events if (app, event[0]) in shortened]
+            if kept := [event for event in events if (app, event[0]) not in shortened]:
+                history[app] = kept
+                overridden |= {(app, event[0]) for event in kept}
         apps_table = source.get("apps", {})
         # A pin makes the name literal in the whole file, whatever the order of its lists.
         pinned |= {v for group in ("aur", "packages") for v in apps_table.get(group, [])}
         literal = pinned | set(apps_table.get("exact", []))
         for group, entries in apps_table.items():
-            if group in ("install", "remove", "aur", "packages"):
-                action = "remove" if group == "remove" else "install"
-                for v in entries:
-                    k = identity("apps", v, group, pinned=literal)
-                    history.setdefault(k, []).append((scope_name, action))
-            elif group == "ignore":
-                for v in entries:
-                    k = identity("apps", v, group, pinned=literal)
-                    history.setdefault(k, []).append((scope_name, "ignore"))
+            if group == "exact":
+                continue
+            action = group if group in ("remove", "ignore") else "install"
+            for v in entries:
+                k = identity("apps", v, group, pinned=literal)
+                history.setdefault(k, []).append((scope_name, action))
+                if k != v:
+                    shortened.add((k, scope_name))
         launchers_table = source.get("launchers", {})
         if not isinstance(launchers_table, dict):
             launchers_table = {}
@@ -378,7 +404,11 @@ def config_with_provenance(which=None):
                 "inherited_action": "",
             }
         else:
-            remaining = [(s, a) for s, a in events if s != last_scope]
+            remaining = [(s, a) for s, a in events if s != last_scope and (k, s) not in overridden]
+            if replacing.get(k) == last_scope and (
+                prov.ranks.get(apps.PACKAGE_ALIASES[k], -1) >= prov.ranks[k]
+            ):
+                remaining = []  # The app's own choice here or later also overrides the replaced ones.
             if remaining:
                 inh_scope, inh_action = remaining[-1]
             else:

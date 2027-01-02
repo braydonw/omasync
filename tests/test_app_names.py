@@ -296,7 +296,8 @@ apps.launchers = lambda: set()
 apps.defaults = lambda: set()
 apps.run = lambda *a, **kw: (
     "\\n".join(f"{x} 1.0" for x in every) if a[:2] == ("pacman", "-Q")
-    else "\\n".join(every) if a[:2] == ("pacman", "-Qqe") else "")
+    else "\\n".join(every) if a[:2] == ("pacman", "-Qqe")
+    else a[-1] if a[:2] == ("pacman", "-Qq") and a[-1] in every else "")
 def plan(shared, local):
     c.SHARED.write_text(shared)
     c.LOCAL.write_text(local)
@@ -317,6 +318,11 @@ assert plan(marked, unmarked) == every
 ignored = marked.replace("remove", "ignore")
 assert plan(unmarked, ignored) == others
 assert plan(marked, unmarked.replace("remove", "ignore")) == names
+# A later packages or aur entry does not change what an earlier file means by the name.
+for group in ("packages", "aur"):
+    pinned = f"[apps]\\n{group} = {listed}\\n"
+    assert plan(unmarked, pinned) == others
+    assert plan(unmarked.replace("remove", "ignore"), pinned) == []
 # A later choice for the same package wins over a marked one.
 assert plan(marked, ignored) == []
 assert plan(marked, f"[apps]\\npackages = {listed}\\n") == []
@@ -327,6 +333,147 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
         pass
     else:
         raise AssertionError(bad)
+""")
+
+    # Save settings for each layer, and return the plan and the rows that the details show.
+    # The fake pacman never changes during one script, and starting it is slow, so ask it only once.
+    LAYERS = """
+import apps, configuration as c
+real_run, answers = apps.run, {}
+def run(*args, **options):
+    key = repr((args, sorted(options.items())))
+    if key not in answers:
+        answers[key] = real_run(*args, **options)
+    return answers[key]
+apps.run = run
+def check(shared="", desk="", local=""):
+    tables = {c.SHARED: shared, c.layer("desk"): desk, c.LOCAL: local}
+    for file, apps_table in tables.items():
+        file.parent.mkdir(parents=True, exist_ok=True)
+        machine = '[machine]\\nprofile = "desk"\\n' if file == c.LOCAL else ""
+        file.write_text(machine + "[apps]\\n" + apps_table + "\\n")
+    conf, prov = c.config_with_provenance()
+    plan = sorted((o["kind"], o["name"]) for o in c.operations(conf, provenance=prov))
+    return plan, {r["name"]: r for r in apps.inventory(conf, provenance=prov)}
+"""
+
+    def test_a_later_pin_keeps_an_earlier_choice_for_the_other_app(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        for installed, action, plan in (
+            (both, "remove", [("remove", "omarchy-emacs")]),
+            ({"emacs": "emacs"}, "install", [("install", "omarchy-emacs")]),
+            (both, "ignore", []),
+        ):
+            self.fake_pacman(installed=installed, repository=both)
+            self.py(f"""{self.LAYERS}
+action, plan = {action!r}, {plan!r}
+for group in ("packages", "aur"):
+    pin = group + ' = ["emacs"]'
+    for first, second in (("shared", "desk"), ("shared", "local"), ("desk", "local")):
+        texts = {{first: action + ' = ["emacs"]', second: pin}}
+        found, rows = check(**texts)
+        assert found == plan, (texts, found)
+        # The details name the same choices as the plan.
+        app, package = rows["omarchy-emacs"], rows["emacs"]
+        assert app["desired"] == ("" if action == "ignore" else action), (texts, app)
+        saved = {{}} if action == "ignore" else {{first: action}}
+        assert app["preference_actions"] == saved, (texts, app)
+        assert package["desired"] == "install", (texts, package)
+        assert package["preference_actions"] == {{second: "install"}}, (texts, package)
+        conf, prov = c.config_with_provenance()
+        unmanaged = {{r["name"] for r in apps.inventory(conf, "unmanaged", provenance=prov)}}
+        assert not unmanaged & {{"emacs", "omarchy-emacs"}}, (texts, unmanaged)
+    # A later file can still change the choice for either package.
+    texts = {{"shared": action + ' = ["emacs"]', "desk": pin}}
+    assert check(**texts, local='ignore = ["omarchy-emacs"]')[0] == []
+    assert check(**texts, local='remove = ["emacs"]')[0] == sorted([*plan, ("remove", "emacs")])
+""")
+
+    def test_a_later_packages_entry_without_such_a_package_replaces_the_earlier_choice(self):
+        # voxtype-bin provides voxtype, and no package is called voxtype, epic, or zen.
+        real = {
+            "voxtype": "voxtype-bin",
+            "epic": "epic-games-launcher-bin",
+            "zen": "zen-browser-bin",
+        }
+        installed = {name: name for name in real.values()}
+        repository = {**installed, "voxtype": "voxtype-bin", "zen": "sample-zen"}
+        self.fake_pacman(installed={**installed, "voxtype": "voxtype-bin"}, repository=repository)
+        self.py(f"""{self.LAYERS}
+for short, real in {real!r}.items():
+    pin = f'packages = ["{{short}}"]'
+    for action in ("remove", "install", "ignore"):
+        earlier = f'{{action}} = ["{{short}}"]'
+        for texts in (dict(shared=earlier), dict(desk=earlier), dict(shared=earlier, desk=pin)):
+            plan, rows = check(**texts, local=pin)
+            assert plan == [("install", short)], (texts, plan)
+            # The details show the earlier choice as replaced, where it can be cleared.
+            saved = {{scope: "install" if text == pin else action for scope, text in texts.items()}}
+            assert rows[short]["preference_actions"] == {{**saved, "local": "install"}}, (texts, rows[short])
+            assert rows[real]["preference_actions"] == {{}}, (texts, rows[real])
+        # A third file cannot bring the replaced choice back.
+        for last in ("ignore", "remove"):
+            assert check(earlier, pin, f'{{last}} = ["{{short}}"]')[0] == [], (earlier, last)
+    # Only the choice in effect is replaced. A full name keeps its own, and so do the details.
+    for middle, left, actions, below in (
+        (f'install = ["{{real}}"]', [("install", short)], {{"shared": "remove", "desk": "install"}}, ""),
+        (f'aur = ["{{short}}"]', [("install", short), ("remove", real)], {{"shared": "remove"}}, "install"),
+        (
+            f'ignore = ["{{short}}"]\\nexact = ["{{short}}"]',
+            [("install", short), ("remove", real)],
+            {{"shared": "remove"}},
+            "ignore",
+        ),
+    ):
+        earlier = f'remove = ["{{short}}"]'
+        plan, rows = check(earlier, middle, pin)
+        assert plan == left, (middle, plan)
+        assert rows[real]["preference_actions"] == actions, (middle, rows[real])
+        assert "shared" not in rows[short]["preference_actions"], (middle, rows[short])
+        assert rows[short]["inherited_action"] == below, (middle, rows[short])
+        # Clearing the local entry changes nothing for the app.
+        after, _ = check(earlier, middle)
+        assert [x for x in after if x[1] == real] == [x for x in left if x[1] == real], after
+    plan, rows = check(f'install = ["{{real}}"]', f'remove = ["{{short}}"]', pin)
+    assert plan == [("install", short)], plan
+    assert rows[real]["preference_actions"] == {{"shared": "install"}}, rows[real]
+    assert rows[short]["preference_actions"] == {{"desk": "remove", "local": "install"}}, rows[short]
+    # Clearing an entry does not reveal a choice that the full name overrides in this or a later file.
+    for last in ("install", "remove", "ignore"):
+        _, rows = check(f'remove = ["{{short}}"]', pin, f'{{last}} = ["{{real}}"]')
+        row = rows[short]
+        assert (row["preference_scope"], row["inherited_action"]) == ("desk", ""), (last, row)
+    for own in (f'packages = ["{{short}}", "{{real}}"]', f'{{pin}}\\nignore = ["{{real}}"]'):
+        plan, rows = check(shared=f'remove = ["{{short}}"]', local=own)
+        assert plan == [("install", short)], (own, plan)
+        row = rows[short]
+        assert (row["preference_scope"], row["inherited_action"]) == ("local", ""), (own, row)
+    # Nor one that an entry in between had already overridden.
+    own = f'packages = ["{{short}}", "{{real}}"]'
+    _, rows = check(f'remove = ["{{real}}"]', f'install = ["{{short}}"]', own)
+    assert rows[real]["preference_actions"] == {{"shared": "remove", "local": "install"}}, rows[real]
+    assert rows[real]["inherited_action"] == "", rows[real]
+    _, rows = check(f'remove = ["{{short}}"]', pin, pin)
+    assert rows[short]["inherited_scope"] == "desk", rows[short]
+    # A spelled out name and an AUR entry always mean one exact package.
+    for earlier, later in ((real, "packages"), (real, "aur"), (short, "aur")):
+        plan, _ = check(shared=f'remove = ["{{earlier}}"]', local=f'{{later}} = ["{{short}}"]')
+        assert plan == [("install", short), ("remove", real)], plan
+""")
+
+    def test_an_unreadable_database_never_adds_a_removal(self):
+        self.fake_pacman(installed={"omarchy-emacs": "omarchy-emacs"}, repository={"emacs": "emacs"})
+        self.py(f"""{self.LAYERS}
+import subprocess
+saved = dict(shared='remove = ["emacs"]', local='packages = ["emacs"]')
+assert check(**saved)[0] == [("install", "emacs"), ("remove", "omarchy-emacs")]
+for problem in (ValueError("broken"), OSError("missing"), subprocess.TimeoutExpired("pacman", 1)):
+    def fail(name):
+        raise problem
+    apps.pacman_sync_lookup = fail
+    plan, rows = check(**saved)
+    assert plan == [("install", "emacs")], plan
+    assert rows["emacs"]["preference_actions"] == {{"shared": "remove", "local": "install"}}
 """)
 
     def test_a_marked_name_is_found_when_no_list_shows_the_package(self):

@@ -4,6 +4,13 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 
 ## [Unreleased]
 
+## [0.21.1] - 2027-01-02
+
+### Fixed
+
+- A `packages` or `aur` entry for `emacs` no longer cancels an earlier settings file's choice for `omarchy-emacs` that uses the short name `emacs`. They are different packages, and the saved-preference details already showed both choices. The same applies to `packages` entries for other short names that are also packages, such as `hex`, and to `aur` entries for any short name, such as `claude`. **Check `omasync plan` after this update if a profile or `local.toml` has such an entry.** If an earlier file has `remove = ["emacs"]`, the plan now removes `omarchy-emacs` here too, as it already does on machines without the later entry. If it has `install = ["emacs"]`, the plan now installs `omarchy-emacs`. To keep the old result, add `ignore = ["omarchy-emacs"]` to the later file.
+- When no package has exactly the short name, as with `voxtype` for `voxtype-bin`, or Omasync cannot check, a later `packages` entry for it still replaces the earlier choice. The saved-preference details now show that.
+
 ## [0.21.0] - 2027-01-02
 
 ### Added
@@ -476,7 +483,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) an
 - Optional systemd checks and notifications. Background fetches require permission on each machine.
 - An audit command and maintenance skill for reviewing Omarchy updates.
 
-[Unreleased]: https://github.com/braydonw/omasync/compare/v0.21.0...HEAD
+[Unreleased]: https://github.com/braydonw/omasync/compare/v0.21.1...HEAD
+[0.21.1]: https://github.com/braydonw/omasync/compare/v0.21.0...v0.21.1
 [0.21.0]: https://github.com/braydonw/omasync/compare/v0.20.0...v0.21.0
 [0.20.0]: https://github.com/braydonw/omasync/compare/v0.19.8...v0.20.0
 [0.19.8]: https://github.com/braydonw/omasync/compare/v0.19.7...v0.19.8

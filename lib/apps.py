@@ -1249,6 +1249,17 @@ def find_app(rows, key):
     return _package_row(rows, package, installed=installed, protected=prot)
 
 
+def is_package(key):
+    """Return whether a package has exactly this name here. Say no when that cannot be checked."""
+    try:
+        return (
+            run("pacman", "-Qq", "--", key, check=False).split() == [key]
+            or pacman_sync_lookup(key)[0] == "found"
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
 def _in_repository(key):
     """Return whether a repository package has exactly this name. Refuse to guess on an error."""
     status, detail = pacman_sync_lookup(key)
