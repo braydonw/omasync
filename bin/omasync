@@ -1508,11 +1508,7 @@ def main(o):
                 allow_unknown_visibility=o.allow_unknown_visibility,
                 for_preview=True,
             )
-        try:
-            borrowed = cfg.borrowed_names()
-        except (AttributeError, OSError, TypeError, ValueError):
-            borrowed = {}  # Settings that cannot be read must not stop the pull that could fix them.
-        result = repo.sync(
+        return repo.sync(
             op,
             confirm,
             " ".join(args),
@@ -1521,9 +1517,9 @@ def main(o):
             allow_binary=o.allow_binary,
             allow_public=o.allow_public,
             allow_unknown_visibility=o.allow_unknown_visibility,
+            # Settings saved by an older version can rely on a shared entry that the pull removes.
+            around_pull=cfg.keep_borrowed,
         )
-        # Settings saved by an older version can rely on a shared entry that the pull removed.
-        return repo.status() if borrowed and cfg.keep_borrowed(borrowed) else result
     raise ValueError("Unknown command. Use omasync help.")
 
 
@@ -1633,13 +1629,16 @@ def _remember_name(key, action, scope):
         return key
 
     conf, prov = cfg.config_with_provenance()
+    pinned = cfg.lasting_pins(scope)
+    # These short names already mean the package itself here, even when no row lists it.
+    literal = pinned & apps.PACKAGE_ALIASES.keys()
     return apps.saved_name(
         apps.inventory(conf, provenance=prov),
         key,
         action,
-        known={*saved.get("aur", []), *apps.recorded_aur()},
+        known={*saved.get("aur", []), *apps.recorded_aur(), *literal},
         saved_in_scope=saved_in_scope,
-        pinned=cfg.lasting_pins(scope),
+        pinned=pinned,
         scope=scope,
     )
 

@@ -11,7 +11,7 @@ import stat
 import subprocess
 import tempfile
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 import secret_scan
@@ -4136,6 +4136,7 @@ class Repo:
         allow_binary=False,
         allow_public=False,
         allow_unknown_visibility=False,
+        around_pull=nullcontext,
     ):
         plan = self._sync_plan_internal(
             action,
@@ -4176,7 +4177,7 @@ class Repo:
                 "Repository state changed during backup. Review again.",
             )
             emit_panel_event({"event": "progress", "stage": "pull"})
-            with non_cancellable("pull"):
+            with non_cancellable("pull"), around_pull():
                 self.git("merge", "--ff-only", reviewed_oid, no_replace=True)
             return self.status()
 

@@ -329,6 +329,19 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
         raise AssertionError(bad)
 """)
 
+    def test_a_marked_name_is_found_when_no_list_shows_the_package(self):
+        both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
+        self.fake_pacman(installed=both, repository=both, explicit=["omarchy-emacs"])
+        for clear in (False, True):  # With the shared pin, and with only the mark.
+            local = self.write(".config/omasync/local.toml", "")
+            self.config.write_text('[apps]\npackages = ["emacs"]\n')
+            self.remember("emacs", "ignore", "local")
+            if clear:
+                self.remember("emacs", "forget", "shared")
+            self.assertEqual(self.remember("emacs", "remove", "local"), "emacs")
+            self.assertEqual(tomllib.loads(local.read_text())["apps"]["remove"], ["emacs"])
+            self.assertEqual(self.removals(), [("remove", "emacs")])
+
     def test_clearing_a_pin_keeps_choices_from_an_older_version(self):
         both = {"emacs": "emacs", "omarchy-emacs": "omarchy-emacs"}
         self.fake_pacman(installed=both, repository=both)
@@ -400,6 +413,22 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
         push('# Note\n[apps]\npackages = ["emacs"]\n')
         self.cli("pull", "--yes")
         self.assertEqual(local.read_text(), older)
+        # A file that Omasync cannot edit stops the pull before the name changes its meaning.
+        inline = 'apps = {remove = ["emacs"]}\n'
+        local.write_text(inline)
+        push("version = 1\n")
+        failure = self.cli("pull", "--yes", fail=True)["failure"]
+        self.assertIn("Nothing was pulled. First add emacs to apps.exact", failure)
+        self.assertEqual(self.removals(), [("remove", "emacs")])
+        for dry in ((), ("--dry-run",)):  # Clearing the entry here stops as well.
+            failure = self.cli(*dry, "apps", "remember", "emacs", "forget", "shared", fail=True)
+            self.assertIn("manually", failure["failure"])
+        self.assertEqual((local.read_text(), self.removals()), (inline, [("remove", "emacs")]))
+        local.write_text('apps = {remove = ["emacs"], exact = ["emacs"]}\n')
+        self.cli("pull", "--yes")
+        self.assertEqual(self.removals(), [("remove", "emacs")])
+        push('[apps]\npackages = ["emacs"]\n')
+        self.cli("pull", "--yes")
         # A tracked profile is marked too, which the returned status shows.
         local.write_text(machine)
         desk.write_text('[apps]\nremove = ["emacs"]\n')
@@ -410,6 +439,29 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
         status = self.cli("pull", "--yes")
         self.assertEqual([f["name"] for f in status["files"]], [".config/omasync/profiles/desk.toml"])
         self.assertEqual(self.removals(), [("remove", "emacs")])
+
+    def test_a_pull_marks_only_choices_it_did_not_bring(self):
+        pin, older = '[apps]\npackages = ["emacs"]\n', '[apps]\nremove = ["emacs"]\n'
+        local = self.write(".config/omasync/local.toml", "")
+        desk = self.write(".config/omasync/profiles/desk.toml", "")
+        machine = '[machine]\nprofile = "desk"\n'
+        for desk_before, desk_after, own, marked in (
+            # The pull changes ignore to remove, so remove is a new choice for the other app.
+            (older.replace("remove", "ignore"), older, "", []),
+            # A broken profile does not hide what local settings rely on.
+            ("[apps\n", "version = 1\n", older, [local]),
+        ):
+            self.config.write_text(pin)
+            desk.write_text(desk_before)
+            local.write_text(machine + own)
+            self.py(f"""
+import configuration as c
+with c.keep_borrowed():
+    c.SHARED.write_text("version = 1\\n")
+    c.layer("desk").write_text({desk_after!r})
+""")
+            found = [p for p in (local, desk) if "exact" in p.read_text()]
+            self.assertEqual(found, marked)
 
     def test_ignoring_a_failed_install_never_ignores_another_app(self):
         self.write(".config/omasync/profiles/desk.toml", '[apps]\npackages = ["emacs"]\n')

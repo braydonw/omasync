@@ -1,5 +1,6 @@
 """Resolve TOML preferences, preview changes, and apply selected operations."""
 
+import contextlib
 import errno
 import hashlib
 import json
@@ -757,25 +758,37 @@ def _chosen(table):
     return {item for group in STOCK_GROUPS for item in table.get(group, [])}
 
 
-def _borrowed(table, pins):
-    """Return the short names here that mean an exact package only because of pins in other files."""
-    names = (_chosen(table) & pins) - _pins(table) - set(table.get("exact", []))
-    return {item for item in names if item in apps.PACKAGE_ALIASES}
+def _apps_table(file):
+    """Return the usable app lists of a settings file, or none when it cannot be read."""
+    try:
+        table = load(file).get("apps", {})
+        return {
+            key: [item for item in val if isinstance(item, str)]
+            for key, val in table.items()
+            if isinstance(val, list)
+        }
+    except (AttributeError, OSError, ValueError):
+        return {}
 
 
 def borrowed_names():
-    """Return, by settings file, the names whose meaning depends on a pin in another file."""
-    shared = _pins(load(SHARED).get("apps", {}))
-    active = _pins(load(layer(profile())).get("apps", {}))
+    """Return, by settings file, the choices that mean an exact package only because of another file.
+
+    Each choice is a list name and a short name. Each file is read on its own, because a broken one
+    must not hide what the others say.
+    """
+    try:
+        active = layer(profile())
+    except (AttributeError, OSError, ValueError):
+        active = SHARED
+    shared = _pins(_apps_table(SHARED))
     result = {}
     for scope in [*profiles()[1:], "local"]:
-        try:
-            table = load(layer(scope)).get("apps", {})
-            names = _borrowed(table, shared | active if scope == "local" else shared)
-        except (AttributeError, OSError, TypeError, ValueError):
-            continue  # A broken file that is not in use must not stop a change to another one.
-        if names:
-            result[layer(scope)] = names
+        table = _apps_table(layer(scope))
+        pins = shared | _pins(_apps_table(active)) if scope == "local" else shared
+        pins = (pins & apps.PACKAGE_ALIASES.keys()) - _pins(table) - set(table.get("exact", []))
+        if found := {(k, item) for k in STOCK_GROUPS for item in table.get(k, []) if item in pins}:
+            result[layer(scope)] = found
     return result
 
 
@@ -794,29 +807,31 @@ def _mark_exact(borrowed):
     ]
 
 
-def keep_borrowed(before):
-    """Mark the names that lost their pin in a pull. before is what borrowed_names returned."""
-    try:
-        after = borrowed_names()
-    except (AttributeError, OSError, TypeError, ValueError):
-        after = {}  # The pins cannot be read now. A mark never changes what the name meant before.
-    lost = {}
-    for file, names in before.items():
+@contextlib.contextmanager
+def keep_borrowed():
+    """Mark the choices that lose their pin in the pull that runs inside this block."""
+    before = borrowed_names()
+    for file, found in before.items():
+        names = {item for _, item in found}
         try:
-            names = _borrowed(load(file).get("apps", {}), names) - after.get(file, set())
-        except (AttributeError, OSError, TypeError, ValueError):
-            continue
-        if names:
+            _mark_exact({file: names})
+        except ValueError as exc:
+            # After the pull it would be too late, because the next plan could remove the other app.
+            raise ValueError(
+                f"Nothing was pulled. First add {', '.join(sorted(names))} to apps.exact in {file}, "
+                f"so a pull cannot change which app is meant. {exc}"
+            ) from None
+    yield
+    after = borrowed_names()
+    lost = {}
+    for file, found in before.items():
+        table = _apps_table(file)
+        # The same name in another list is a new choice that came with the pull.
+        kept = {(k, item) for k, item in found if item in table.get(k, [])} - after.get(file, set())
+        literal = _pins(table) | set(table.get("exact", []))
+        if names := {item for _, item in kept} - literal:
             lost[file] = names
-    try:
-        _write_rendered(_mark_exact(lost))
-    except ValueError as exc:
-        listing = ", ".join(sorted({item for names in lost.values() for item in names}))
-        raise ValueError(
-            f"The pull finished, but {listing} no longer means the package with that name in your "
-            f"settings. Add it to apps.exact in {', '.join(map(str, lost))}. {exc}"
-        ) from None
-    return bool(lost)
+    _write_rendered(_mark_exact(lost))
 
 
 def remember(
@@ -964,15 +979,18 @@ def remember(
         marked.add(item)
     if marked != set(old.get("exact", [])):
         changes["exact"] = sorted(marked) or None
-    if changes and not dry_run:
+    if changes:
         # Older choices in other files can rely on a pin that this change drops.
         lost = _pins(old) - _pins(new)
         others = {}
         if lost & apps.PACKAGE_ALIASES.keys() and scope in ("shared", profile()):
-            for other, names in borrowed_names().items():
+            for other, found in borrowed_names().items():
+                names = {item for _, item in found}
                 if names & lost and other != file and (scope == "shared" or other == LOCAL):
                     others[other] = names & lost
-        _write_rendered([*_mark_exact(others), (file, render_update(file, "apps", changes))])
+        rendered = [*_mark_exact(others), (file, render_update(file, "apps", changes))]
+        if not dry_run:
+            _write_rendered(rendered)
     return {"name": item, "scope": scope, "preference": action}
 
 
