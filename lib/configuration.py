@@ -137,7 +137,32 @@ def _merge_stock_groups(out, table):
             out.setdefault(key, []).append(v)
 
 
-def merge(layers, local_layer=None):
+def _app_lists(table):
+    """Return the usable app lists of an [apps] table that may hold mistakes."""
+    return {
+        key: [item for item in val if isinstance(item, str)]
+        for key, val in table.items()
+        if isinstance(val, list)
+    }
+
+
+def replaced_names(layers):
+    """Return the short names whose packages entry replaces an earlier file's choice for the app.
+
+    The entry is for another package only if one has exactly that name, as emacs does. No package is
+    called voxtype, so packages = ["voxtype"] must not leave an earlier removal of voxtype-bin in place.
+    """
+    chosen, found = set(), set()
+    for source in layers:
+        table = source.get("apps", {})
+        table = _app_lists(table) if isinstance(table, dict) else {}
+        found |= chosen & set(table.get("packages", []))
+        chosen |= _chosen(table)
+    return {item for item in found & apps.PACKAGE_ALIASES.keys() if not apps.is_package(item)}
+
+
+def merge(layers, local_layer=None, replaced=None):
+    replaced = replaced_names(layers) if replaced is None else replaced
     cfg = {}
     pinned = set()
     exact = set()  # Names in the merged lists that mean the package itself without a pin.
@@ -191,7 +216,7 @@ def merge(layers, local_layer=None):
                 require(type(marked) is list and len(marked) <= 500, "Expected a list for apps.exact")
                 marked = {name(v) for v in marked}
                 # Pins and marks do not change earlier files, so spell out what those mean by the name.
-                changed = (pins | marked) - pinned - exact
+                changed = (pins | marked) - pinned - exact - replaced
                 for group in STOCK_GROUPS:
                     if group in out:
                         out[group] = [apps.canonical_key(x) if x in changed else x for x in out[group]]
@@ -316,10 +341,12 @@ class Provenance(dict):
 
 def config_with_provenance(which=None):
     data, local_layer = _layers(which)
-    cfg = merge([source for _, source in data], local_layer)
+    layers = [source for _, source in data]
+    replaced = replaced_names(layers)
+    cfg = merge(layers, local_layer, replaced)
     history = {}
     extra_history = {}
-    pinned = set()
+    pinned = set(replaced)
     for scope_name, source in data:
         apps_table = source.get("apps", {})
         # A pin makes the name literal in the whole file, whatever the order of its lists.
@@ -761,12 +788,7 @@ def _chosen(table):
 def _apps_table(file):
     """Return the usable app lists of a settings file, or none when it cannot be read."""
     try:
-        table = load(file).get("apps", {})
-        return {
-            key: [item for item in val if isinstance(item, str)]
-            for key, val in table.items()
-            if isinstance(val, list)
-        }
+        return _app_lists(load(file).get("apps", {}))
     except (AttributeError, OSError, ValueError):
         return {}
 

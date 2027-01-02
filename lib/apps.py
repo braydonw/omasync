@@ -664,16 +664,8 @@ def inventory(cfg, view="all", provenance=None, extra_snapshot=None):
     # Show one row for a package and the defaults it provides, and follow one saved choice.
     provided, conflicts, inherited, unresolved = {}, {}, {}, {}
     named = pinned | installs | removals | ignores
-    layers = getattr(provenance, "ranks", {})  # A later settings layer has a higher rank.
-    # When no package is called voxtype, a packages entry for it still means voxtype-bin. So it is the
-    # same package as an earlier or later choice for that app, and not one to install next to it.
-    shortened = {
-        k: PACKAGE_ALIASES[k]
-        for k in (manual & PACKAGE_ALIASES.keys()) - base - versions.keys()
-        if layers.get(k) != layers.get(PACKAGE_ALIASES[k], layers.get(k))
-    }
     # A package that is not installed yet can have two saved names too.
-    absent = (base - installed) | shortened.keys()
+    absent = base - installed
     if absent:
         absent -= set(run("pacman", "-Slq", check=False).splitlines())
     if absent and (findings := sync_db_findings()):
@@ -691,12 +683,6 @@ def inventory(cfg, view="all", provenance=None, extra_snapshot=None):
                 if key in named:
                     unresolved[key] = str(exc)
                 continue
-            if app := shortened.get(key):
-                if owner not in ("", app):
-                    continue  # Installing this name would bring another package, not that app.
-                owner = app
-                if app in versions:
-                    installed.add(key)
             if owner and owner != key:
                 providers[key] = owner
     for owner in set(providers.values()):
@@ -704,6 +690,7 @@ def inventory(cfg, view="all", provenance=None, extra_snapshot=None):
         saved = [k for k in names if k in named]
         if saved:
             # A later settings layer wins when two names mean the same package.
+            layers = getattr(provenance, "ranks", {})
             ranks = {k: layers.get(k, 0) for k in saved}
             last = [k for k in saved if ranks[k] == max(ranks.values())]
             actions = {
@@ -733,7 +720,7 @@ def inventory(cfg, view="all", provenance=None, extra_snapshot=None):
                 descriptions[fields["Name"]] = fields.get("Description", "")[:400]
     out = []
     for key in sorted(keys):
-        entry = cat.get(key) or (cat.get(providers.get(key)) if key in shortened else None)
+        entry = cat.get(key)
         category = entry["op_category"] if entry else ""
         route = list(entry["route"]) if entry else []
         enabled = key in installed
@@ -1260,6 +1247,17 @@ def find_app(rows, key):
     installed = len(owners) == 1
     prot = key in PROTECTED or package in PROTECTED or (installed and package in _protected_packages())
     return _package_row(rows, package, installed=installed, protected=prot)
+
+
+def is_package(key):
+    """Return whether a package has exactly this name here. Say no when that cannot be checked."""
+    try:
+        return (
+            run("pacman", "-Qq", "--", key, check=False).split() == [key]
+            or pacman_sync_lookup(key)[0] == "found"
+        )
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
 
 
 def _in_repository(key):
