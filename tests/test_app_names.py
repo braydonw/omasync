@@ -413,12 +413,29 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
         push('# Note\n[apps]\npackages = ["emacs"]\n')
         self.cli("pull", "--yes")
         self.assertEqual(local.read_text(), older)
+        # The preview lists the mark and saves nothing, and the mark is part of what was reviewed.
+        push("version = 1\n")
+        plan = self.cli("pull", "--dry-run")
+        (note,) = plan["notes"]
+        self.assertIn("adds emacs to apps.exact in ~/.config/omasync/local.toml", note)
+        self.assertNotIn("_marks", plan)
+        self.assertEqual(local.read_text(), older)
+        self.assertIn("Note: Also adds emacs", self.cmd(CLI, "pull", "--dry-run"))
+        pull = ("--yes", "--expect-review", plan["review_token"], "pull")
+        local.write_text(machine)
+        self.assertIn("changed after review", self.cli(*pull, fail=True)["failure"])
+        local.write_text(older)
+        self.cli(*pull)
+        self.assertEqual(tomllib.loads(local.read_text())["apps"]["exact"], ["emacs"])
+        push('[apps]\npackages = ["emacs"]\n')
+        self.cli("pull", "--yes")
         # A file that Omasync cannot edit stops the pull before the name changes its meaning.
         inline = 'apps = {remove = ["emacs"]}\n'
         local.write_text(inline)
         push("version = 1\n")
+        self.assertIn("Nothing was pulled", self.cli("pull", "--dry-run", fail=True)["failure"])
         failure = self.cli("pull", "--yes", fail=True)["failure"]
-        self.assertIn("Nothing was pulled. First add emacs to apps.exact", failure)
+        self.assertIn("Nothing was pulled. It would change which app emacs means", failure)
         self.assertEqual(self.removals(), [("remove", "emacs")])
         for dry in ((), ("--dry-run",)):  # Clearing the entry here stops as well.
             failure = self.cli(*dry, "apps", "remember", "emacs", "forget", "shared", fail=True)
@@ -464,23 +481,38 @@ for bad in ('exact = "emacs"', "exact = [1]", 'exact = ["a b"]'):
             local.write_text(machine + own)
             self.py(f"""
 import configuration as c
-with c.keep_borrowed():
-    c.SHARED.write_text("version = 1\\n")
-    c.layer("desk").write_text({desk_after!r})
+incoming = {{c.SHARED: b"version = 1", c.layer("desk"): {desk_after!r}.encode()}}
+before = {{file: file.read_bytes() for file in (c.LOCAL, *incoming)}}
+marks = c.pull_marks(incoming)
+assert before == {{file: file.read_bytes() for file in before}}  # Planning saves nothing.
+for file, data in incoming.items():
+    file.write_bytes(data)
+c.save_pull_marks(marks)
 """)
             found = [p for p in (local, desk) if "exact" in p.read_text()]
             self.assertEqual(found, marked)
-        # The pull can bring a profile that Omasync cannot edit, and one with a name it cannot use.
+        # The pull can also delete a file, bring a name Omasync cannot use, or bring a broken file.
         self.config.write_text(pin)
         desk.write_text(older)
         local.write_text(machine + older)
         self.py("""
 import configuration as c
+desk, odd = c.layer("desk"), c.CONFIG / "profiles/desk copy.toml"
+both = [(desk, ["emacs"]), (c.LOCAL, ["emacs"])]
+assert c.pull_marks({c.SHARED: None, odd: b"version = 1"}) == both
+assert c.pull_marks({c.SHARED: b"[apps"}) == both
+assert c.pull_marks({c.SHARED: None, desk: None}) == both[1:]
+assert c.pull_marks({desk: b"version = 1"}) == []
 try:
-    with c.keep_borrowed():
-        c.SHARED.write_text("version = 1\\n")
-        c.layer("desk").write_text('apps = {remove = ["emacs"]}\\n')
-        (c.CONFIG / "profiles/desk copy.toml").write_text("version = 1\\n")
+    c.pull_marks({c.SHARED: None, desk: b'apps = {remove = ["emacs"]}'})
+except ValueError as exc:
+    assert "Nothing was pulled" in str(exc) and "on the machine that pushed" in str(exc), exc
+else:
+    raise AssertionError("planned a mark that cannot be saved")
+# A file that stops being editable during the pull does not keep the others from being marked.
+desk.write_text('apps = {remove = ["emacs"]}')
+try:
+    c.save_pull_marks(both)
 except ValueError as exc:
     assert "The pull finished" in str(exc) and "desk.toml before you apply" in str(exc), exc
 else:
@@ -970,10 +1002,99 @@ assert mod._plan_note([{{"kind": "info", "advisory": True}}, {{"kind": "plugin-d
 assert "omasync apply" in mod._plan_note([{{"kind": "info", "advisory": True}}, {{"kind": "install"}}], [])
 """)
 
+    def test_the_plan_explains_a_saved_removal_that_omasync_cannot_uninstall(self):
+        self.fake_pacman(
+            installed={
+                k: k
+                for k in (
+                    "ember",
+                    "git",
+                    "mangohud",
+                    "gamescope",
+                    "gamemode",
+                    "lib32-mangohud",
+                    "lib32-gamemode",
+                    "t3code-nightly-bin",
+                )
+            }
+        )
+        commands = json.dumps(
+            {
+                "commands": [
+                    {"group": "install", "hidden": False, "name": "dev-env", "args": "<node|ruby>"},
+                    {"group": "install", "hidden": False, "name": "gaming tools", "args": ""},
+                    {"group": "install", "hidden": False, "name": "gaming battlenet", "args": ""},
+                    {"group": "install", "hidden": False, "name": "ai t3 code", "args": ""},
+                ]
+            }
+        )
+        omarchy = self.base / "fake-pacman/omarchy"
+        omarchy.write_text(
+            f"#!/bin/sh\ncase \"$1\" in\nregion) echo us ;;\ncommands) printf '%s\\n' '{commands}' ;;\nesac\n"
+        )
+        omarchy.chmod(0o755)
+        mise = self.base / "fake-pacman/mise"
+        mise.write_text("#!/bin/sh\necho bitwarden\n")
+        mise.chmod(0o755)
+        self.write(".config/mise/conf.d/omasync-bitwarden.toml", '[tools]\nbitwarden = "latest"\n')
+        mise_node = self.home / ".local/share/mise/installs/node/22.0.0"
+        mise_node.mkdir(parents=True)
+        for name in ("bitwarden-cli", "dev-node", "gaming-tools", "t3code-bin", "battlenet"):
+            self.assertEqual(self.remember(name, "remove"), name)
+        # battlenet is not installed here, so only installed unremovable apps appear.
+        plan = self.cli("plan")
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in plan],
+            [
+                ("remove-manual", "bitwarden-cli"),
+                ("remove-manual", "dev-node"),
+                ("remove-manual", "gaming-tools"),
+                ("remove-manual", "t3code-bin"),
+            ],
+        )
+        self.assertTrue(all(r.get("advisory") is True for r in plan))
+        self.assertTrue(all("uninstaller" in r["value"] for r in plan))
+        text = self.cmd(CLI, "plan")
+        for needle in (
+            "remove-manual",
+            "bitwarden-cli",
+            "dev-node",
+            "gaming-tools",
+            "t3code-bin",
+            "uninstaller",
+        ):
+            self.assertIn(needle, text)
+        self.assertNotIn("omasync apply", text)
+        # Advisory rows are never run or counted as applied.
+        self.assertEqual(self.cli("--yes", "apply")["applied"], 0)
+        apply_text = self.cmd(CLI, "--yes", "apply")
+        for name in ("bitwarden-cli", "dev-node", "gaming-tools", "t3code-bin"):
+            self.assertIn(f"advisory {name}", apply_text)
+        # Protected packages get their own row, and unrecognized launchers stay omitted.
+        self.shortcut("Mica", "mica --open")
+        self.config.write_text(
+            'version = 1\n[apps]\nremove = ["dev-node", "git", "ember"]\n'
+            '[launchers.omarchy]\nremove = ["Mica"]\n'
+        )
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in self.cli("plan")],
+            [("remove-manual", "dev-node"), ("package-protected", "git"), ("remove", "ember")],
+        )
+        self.assertIn("omasync apply", self.cmd(CLI, "plan"))
+        # A profile choice shows up when previewing that profile, and clears once uninstalled.
+        self.config.write_text("version = 1\n")
+        self.write(".config/omasync/profiles/desk.toml", '[apps]\nremove = ["dev-node"]\n')
+        self.assertEqual(
+            [(r["kind"], r["name"]) for r in self.cli("plan", "desk")],
+            [("remove-manual", "dev-node")],
+        )
+        mise_node.rmdir()
+        self.assertEqual(self.cli("plan", "desk"), [])
+
     def test_completion_offers_timer_and_its_actions(self):
         for words, expected in (
             ("omasync tim", ["timer"]),
-            ("omasync timer ", ["status", "enable"]),
+            ("omasync timer ", ["status", "enable", "disable"]),
             ("omasync defaults save ", ["agent", "browser", "dictation", "editor", "terminal", "all"]),
         ):
             parts = words.split(" ")
